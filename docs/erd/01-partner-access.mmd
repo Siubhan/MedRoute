@@ -1,0 +1,57 @@
+erDiagram
+    direction LR
+    ORGANIZATION ||..o{ PARTNER_AGREEMENT : "записывает"
+    ORGANIZATION ||..o{ PARTNER_AGREEMENT : "принимает"
+    ORGANIZATION ||..o{ SERVICE : "оказывает"
+    ORGANIZATION ||..o{ PRACTITIONER : "сотрудники"
+    PARTNER_AGREEMENT ||--o{ AGREEMENT_SERVICE : "разрешает"
+    SERVICE ||--o{ AGREEMENT_SERVICE : "входит"
+    SERVICE ||..o{ SCHEDULE_SLOT : "расписание"
+    PRACTITIONER ||..o{ SCHEDULE_SLOT : "принимает"
+    SCHEDULE_SLOT ||--o{ SLOT_PARTNER : "разрешает"
+    ORGANIZATION ||--o{ SLOT_PARTNER : "допущена"
+
+    ORGANIZATION {
+        uuid id PK
+        string external_code UK
+        string name
+    }
+    PARTNER_AGREEMENT {
+        uuid id PK
+        uuid sender_org_id FK
+        uuid receiver_org_id FK
+        string status
+        datetime valid_from
+        datetime valid_until
+    }
+    AGREEMENT_SERVICE {
+        uuid agreement_id PK, FK
+        uuid service_id PK, FK
+    }
+    SERVICE {
+        uuid id PK
+        uuid organization_id FK
+        string code
+        string name
+        boolean active
+    }
+    PRACTITIONER {
+        uuid id PK
+        uuid organization_id FK
+        string display_name
+        boolean active
+    }
+    SCHEDULE_SLOT {
+        uuid id PK
+        uuid service_id FK
+        uuid practitioner_id FK
+        datetime starts_at
+        datetime ends_at
+        int capacity
+        string status
+        string partner_access
+    }
+    SLOT_PARTNER {
+        uuid slot_id PK, FK
+        uuid organization_id PK, FK
+    }

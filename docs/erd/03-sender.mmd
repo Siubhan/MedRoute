@@ -1,0 +1,81 @@
+erDiagram
+    direction LR
+    ORGANIZATION ||..o{ REFERRAL : "инициатор"
+    PATIENT ||..o{ REFERRAL : "пациент"
+    PRACTITIONER ||..o{ REFERRAL : "автор"
+    SERVICE ||..o{ REFERRAL : "услуга"
+    REFERRAL ||..o{ OUTBOUND_COMMAND : "операции"
+    ORGANIZATION ||..o{ OUTBOUND_COMMAND : "адресат"
+    REFERRAL ||..o{ REMOTE_APPOINTMENT : "записи"
+    ORGANIZATION ||..o{ REMOTE_APPOINTMENT : "принимает"
+    REMOTE_APPOINTMENT o|..o{ OUTBOUND_COMMAND : "целевая запись"
+    REMOTE_APPOINTMENT ||--o{ REMOTE_CONCLUSION : "версии"
+    REFERRAL ||..o{ EVENT_INBOX : "уведомления"
+    ORGANIZATION ||--o{ EVENT_INBOX : "источник"
+
+    PATIENT {
+        uuid id PK
+    }
+    PRACTITIONER {
+        uuid id PK
+    }
+    SERVICE {
+        uuid id PK
+    }
+    ORGANIZATION {
+        uuid id PK
+    }
+    REFERRAL {
+        uuid id PK
+        uuid sender_org_id FK
+        uuid patient_id FK
+        uuid author_id FK
+        uuid service_id FK
+        string reason
+        string status
+        int revision
+        datetime created_at
+        datetime updated_at
+    }
+    OUTBOUND_COMMAND {
+        uuid command_key PK
+        uuid referral_id FK
+        uuid target_org_id FK
+        uuid appointment_projection_id FK
+        string command_type
+        json request_payload
+        string payload_hash
+        string status
+        json outcome
+        datetime created_at
+        datetime updated_at
+        datetime next_attempt_at
+    }
+    REMOTE_APPOINTMENT {
+        uuid id PK
+        uuid referral_id FK
+        uuid receiver_org_id FK
+        uuid external_appointment_id
+        uuid external_slot_id
+        datetime starts_at
+        datetime ends_at
+        string status
+        int last_revision
+    }
+    REMOTE_CONCLUSION {
+        uuid remote_appointment_id PK, FK
+        int version PK
+        string document_ref
+        datetime received_at
+    }
+    EVENT_INBOX {
+        uuid source_org_id PK, FK
+        uuid event_id PK
+        uuid referral_id FK
+        uuid external_appointment_id
+        int appointment_revision
+        string event_type
+        json payload
+        string status
+        datetime received_at
+    }

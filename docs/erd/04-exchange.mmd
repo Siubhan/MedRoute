@@ -1,0 +1,28 @@
+flowchart LR
+    subgraph A["МИС МО A · отправитель"]
+        A1["REFERRAL<br/>id"]
+        A2["OUTBOUND_COMMAND<br/>command_key, request_payload"]
+        A3["REMOTE_APPOINTMENT<br/>external_appointment_id"]
+        A4["EVENT_INBOX<br/>source_org_id, event_id"]
+        A5["REMOTE_CONCLUSION<br/>version"]
+        A1 --> A2
+        A1 --> A3
+        A4 --> A3
+        A3 --> A5
+    end
+    subgraph B["МИС МО B · получатель"]
+        B1["COMMAND_INBOX<br/>sender_org_id, command_key"]
+        B2["INBOUND_REFERRAL<br/>sender_org_id, receiver_org_id, external_referral_id"]
+        B3["APPOINTMENT<br/>id, revision"]
+        B4["OUTBOX_EVENT<br/>event_id, appointment_revision"]
+        B5["CONCLUSION_VERSION<br/>version"]
+        B1 --> B3
+        B2 --> B3
+        B3 --> B4
+        B3 --> B5
+    end
+    A2 -. "Команда записи / отмены" .-> B1
+    A1 -. "Ссылка на направление в команде" .-> B2
+    B1 -. "Итог команды" .-> A3
+    B4 -. "Статус / заключение" .-> A4
+    A4 -. "ACK события" .-> B4

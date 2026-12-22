@@ -1,0 +1,86 @@
+erDiagram
+    direction LR
+    ORGANIZATION ||..o{ INBOUND_REFERRAL : "направляет"
+    ORGANIZATION ||..o{ INBOUND_REFERRAL : "принимает"
+    PATIENT ||..o{ INBOUND_REFERRAL : "пациент"
+    PATIENT ||..o{ APPOINTMENT : "записан"
+    INBOUND_REFERRAL o|..o{ APPOINTMENT : "записи"
+    SCHEDULE_SLOT ||..o{ APPOINTMENT : "занимает"
+    PARTNER_AGREEMENT o|..o{ APPOINTMENT : "основание"
+    APPOINTMENT ||--o{ CONCLUSION_VERSION : "заключения"
+    PRACTITIONER ||..o{ CONCLUSION_VERSION : "автор"
+    APPOINTMENT ||..o{ OUTBOX_EVENT : "изменения"
+    ORGANIZATION ||..o{ OUTBOX_EVENT : "адресат"
+    ORGANIZATION ||--o{ COMMAND_INBOX : "отправляет"
+    ORGANIZATION ||..o{ COMMAND_INBOX : "получает"
+    APPOINTMENT o|..o{ COMMAND_INBOX : "результат"
+
+    ORGANIZATION {
+        uuid id PK
+    }
+    PATIENT {
+        uuid id PK
+    }
+    PRACTITIONER {
+        uuid id PK
+    }
+    SCHEDULE_SLOT {
+        uuid id PK
+    }
+    PARTNER_AGREEMENT {
+        uuid id PK
+    }
+    INBOUND_REFERRAL {
+        uuid id PK
+        uuid sender_org_id FK
+        uuid receiver_org_id FK
+        uuid external_referral_id
+        uuid patient_id FK
+        string sender_patient_ref
+        string sender_doctor_ref
+    }
+    APPOINTMENT {
+        uuid id PK
+        uuid inbound_referral_id FK
+        uuid patient_id FK
+        uuid slot_id FK
+        uuid agreement_id FK
+        json referral_snapshot
+        string status
+        int revision
+        datetime created_at
+        datetime cancelled_at
+        string cancel_reason
+    }
+    CONCLUSION_VERSION {
+        uuid appointment_id PK, FK
+        int version PK
+        uuid author_id FK
+        string document_ref
+        string change_reason
+        datetime created_at
+    }
+    COMMAND_INBOX {
+        uuid sender_org_id PK, FK
+        uuid command_key PK
+        uuid receiver_org_id FK
+        string command_type
+        string payload_hash
+        json request_payload
+        string status
+        uuid appointment_id FK
+        json outcome
+        datetime received_at
+        datetime updated_at
+    }
+    OUTBOX_EVENT {
+        uuid event_id PK
+        uuid appointment_id FK
+        uuid target_org_id FK
+        int appointment_revision
+        string event_type
+        json payload
+        string delivery_status
+        datetime next_attempt_at
+        datetime acknowledged_at
+    }
