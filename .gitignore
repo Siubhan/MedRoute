@@ -1,0 +1,16 @@
+# Local configuration and generated data
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.sqlite*
+*.db
+*.log
+*.pem
+*.key
+/backups/
+/exports/
+/uploads/
