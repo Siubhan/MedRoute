@@ -1,0 +1,275 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="Definitions_03b-to-be-reconcile" targetNamespace="https://medroute.example/bpmn/03b-to-be-reconcile">
+  <bpmn:message id="StatusQuery" name="Ключ команды"/>
+  <bpmn:message id="StatusResult" name="Состояние / итог"/>
+  <bpmn:collaboration id="Collaboration_03b-to-be-reconcile" name="TO-BE · сверка исхода записи">
+    <bpmn:participant id="A" name="МО отправителя · МИС" processRef="Process_A"/>
+    <bpmn:participant id="B" name="МО получателя · МИС" processRef="Process_B"/>
+    <bpmn:messageFlow id="MessageFlow_1" sourceRef="A_query" targetRef="B_start" messageRef="StatusQuery"/>
+    <bpmn:messageFlow id="MessageFlow_2" sourceRef="B_response" targetRef="A_response" messageRef="StatusResult"/>
+  </bpmn:collaboration>
+  <bpmn:process id="Process_A" isExecutable="false">
+    <bpmn:startEvent id="A_start" name="Исход неизвестен">
+      <bpmn:outgoing>Flow_1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:exclusiveGateway id="A_merge">
+      <bpmn:incoming>Flow_1</bpmn:incoming>
+      <bpmn:incoming>Flow_11</bpmn:incoming>
+      <bpmn:outgoing>Flow_2</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sendTask id="A_query" name="Запросить исход по ключу" messageRef="StatusQuery">
+      <bpmn:incoming>Flow_2</bpmn:incoming>
+      <bpmn:outgoing>Flow_3</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:eventBasedGateway id="A_wait" eventGatewayType="Exclusive">
+      <bpmn:incoming>Flow_3</bpmn:incoming>
+      <bpmn:outgoing>Flow_4</bpmn:outgoing>
+      <bpmn:outgoing>Flow_5</bpmn:outgoing>
+    </bpmn:eventBasedGateway>
+    <bpmn:intermediateCatchEvent id="A_response" name="Ответ на запрос">
+      <bpmn:incoming>Flow_4</bpmn:incoming>
+      <bpmn:outgoing>Flow_7</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="EventDef_A_response" messageRef="StatusResult"/>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:exclusiveGateway id="A_decide" name="Итог?" default="Flow_12">
+      <bpmn:incoming>Flow_7</bpmn:incoming>
+      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+      <bpmn:outgoing>Flow_10</bpmn:outgoing>
+      <bpmn:outgoing>Flow_12</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="A_final" name="Применить подтверждение или отказ">
+      <bpmn:incoming>Flow_8</bpmn:incoming>
+      <bpmn:outgoing>Flow_9</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="A_end" name="Исход известен">
+      <bpmn:incoming>Flow_9</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:intermediateCatchEvent id="A_timeout" name="Тайм-аут">
+      <bpmn:incoming>Flow_5</bpmn:incoming>
+      <bpmn:outgoing>Flow_6</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="EventDef_A_timeout">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">${responseTimeout}</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:intermediateCatchEvent id="A_pause" name="Пауза перед сверкой">
+      <bpmn:incoming>Flow_6</bpmn:incoming>
+      <bpmn:incoming>Flow_10</bpmn:incoming>
+      <bpmn:outgoing>Flow_11</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="EventDef_A_pause">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">${retryDelay}</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:intermediateCatchEvent>
+    <bpmn:serviceTask id="A_retry" name="Повторить команду записи с прежним ключом">
+      <bpmn:incoming>Flow_12</bpmn:incoming>
+      <bpmn:outgoing>Flow_13</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="A_retryend" name="Повтор исходной команды">
+      <bpmn:incoming>Flow_13</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="A_start" targetRef="A_merge"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="A_merge" targetRef="A_query"/>
+    <bpmn:sequenceFlow id="Flow_3" sourceRef="A_query" targetRef="A_wait"/>
+    <bpmn:sequenceFlow id="Flow_4" sourceRef="A_wait" targetRef="A_response"/>
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="A_wait" targetRef="A_timeout"/>
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="A_timeout" targetRef="A_pause"/>
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="A_response" targetRef="A_decide"/>
+    <bpmn:sequenceFlow id="Flow_8" sourceRef="A_decide" targetRef="A_final" name="Есть итог"/>
+    <bpmn:sequenceFlow id="Flow_9" sourceRef="A_final" targetRef="A_end"/>
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="A_decide" targetRef="A_pause" name="В работе"/>
+    <bpmn:sequenceFlow id="Flow_11" sourceRef="A_pause" targetRef="A_merge"/>
+    <bpmn:sequenceFlow id="Flow_12" sourceRef="A_decide" targetRef="A_retry" name="Не найден"/>
+    <bpmn:sequenceFlow id="Flow_13" sourceRef="A_retry" targetRef="A_retryend"/>
+  </bpmn:process>
+  <bpmn:process id="Process_B" isExecutable="false">
+    <bpmn:startEvent id="B_start" name="Ключ команды">
+      <bpmn:outgoing>Flow_14</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="EventDef_B_start" messageRef="StatusQuery"/>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="B_lookup" name="Найти исход команды">
+      <bpmn:incoming>Flow_14</bpmn:incoming>
+      <bpmn:outgoing>Flow_15</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:sendTask id="B_response" name="Вернуть итог или состояние" messageRef="StatusResult">
+      <bpmn:incoming>Flow_15</bpmn:incoming>
+      <bpmn:outgoing>Flow_16</bpmn:outgoing>
+    </bpmn:sendTask>
+    <bpmn:endEvent id="B_end" name="Ответ отправлен">
+      <bpmn:incoming>Flow_16</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_14" sourceRef="B_start" targetRef="B_lookup"/>
+    <bpmn:sequenceFlow id="Flow_15" sourceRef="B_lookup" targetRef="B_response"/>
+    <bpmn:sequenceFlow id="Flow_16" sourceRef="B_response" targetRef="B_end"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_03b-to-be-reconcile">
+    <bpmndi:BPMNPlane id="Plane_03b-to-be-reconcile" bpmnElement="Collaboration_03b-to-be-reconcile">
+      <bpmndi:BPMNShape id="DI_A" bpmnElement="A" isHorizontal="true">
+        <dc:Bounds x="40" y="40" width="1620" height="460"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_B" bpmnElement="B" isHorizontal="true">
+        <dc:Bounds x="40" y="595" width="1620" height="180"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_start" bpmnElement="A_start">
+        <dc:Bounds x="120" y="187" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="76" y="229" width="137" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_merge" bpmnElement="A_merge">
+        <dc:Bounds x="210" y="180" width="50" height="50"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_query" bpmnElement="A_query">
+        <dc:Bounds x="300" y="167" width="132" height="76"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_wait" bpmnElement="A_wait">
+        <dc:Bounds x="490" y="180" width="50" height="50"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_response" bpmnElement="A_response">
+        <dc:Bounds x="635" y="187" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="590" y="145" width="120" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_decide" bpmnElement="A_decide">
+        <dc:Bounds x="770" y="180" width="50" height="50"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="800" y="218" width="75" height="22"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_final" bpmnElement="A_final">
+        <dc:Bounds x="925" y="167" width="180" height="76"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_end" bpmnElement="A_end">
+        <dc:Bounds x="1200" y="187" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1158" y="229" width="125" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_timeout" bpmnElement="A_timeout">
+        <dc:Bounds x="497" y="337" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="466" y="381" width="98" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_pause" bpmnElement="A_pause">
+        <dc:Bounds x="777" y="337" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="725" y="381" width="140" height="25"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_retry" bpmnElement="A_retry">
+        <dc:Bounds x="1050" y="65" width="185" height="76"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_A_retryend" bpmnElement="A_retryend">
+        <dc:Bounds x="1430" y="85" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1364" y="127" width="166" height="35"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_B_start" bpmnElement="B_start">
+        <dc:Bounds x="348" y="665" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="304" y="708" width="120" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_B_lookup" bpmnElement="B_lookup">
+        <dc:Bounds x="460" y="645" width="132" height="76"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_B_response" bpmnElement="B_response">
+        <dc:Bounds x="610" y="645" width="132" height="76"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="DI_B_end" bpmnElement="B_end">
+        <dc:Bounds x="830" y="665" width="36" height="36"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="790" y="707" width="112" height="24"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="DI_Flow_1" bpmnElement="Flow_1">
+        <di:waypoint x="156" y="205.0"/>
+        <di:waypoint x="210" y="205.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_2" bpmnElement="Flow_2">
+        <di:waypoint x="260" y="205.0"/>
+        <di:waypoint x="300" y="205.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_3" bpmnElement="Flow_3">
+        <di:waypoint x="432" y="205.0"/>
+        <di:waypoint x="490" y="205.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_4" bpmnElement="Flow_4">
+        <di:waypoint x="540" y="205.0"/>
+        <di:waypoint x="635" y="205.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_5" bpmnElement="Flow_5">
+        <di:waypoint x="515.0" y="230"/>
+        <di:waypoint x="515.0" y="337"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_6" bpmnElement="Flow_6">
+        <di:waypoint x="533" y="355.0"/>
+        <di:waypoint x="777" y="355.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_7" bpmnElement="Flow_7">
+        <di:waypoint x="671" y="205.0"/>
+        <di:waypoint x="770" y="205.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_8" bpmnElement="Flow_8">
+        <di:waypoint x="820" y="205.0"/>
+        <di:waypoint x="925" y="205.0"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="838" y="171" width="70" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_9" bpmnElement="Flow_9">
+        <di:waypoint x="1105" y="205.0"/>
+        <di:waypoint x="1200" y="205.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_10" bpmnElement="Flow_10">
+        <di:waypoint x="795.0" y="230"/>
+        <di:waypoint x="795.0" y="337"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="805" y="264" width="70" height="20"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_11" bpmnElement="Flow_11">
+        <di:waypoint x="795.0" y="373"/>
+        <di:waypoint x="795" y="460"/>
+        <di:waypoint x="235" y="460"/>
+        <di:waypoint x="235.0" y="230"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_12" bpmnElement="Flow_12">
+        <di:waypoint x="795.0" y="180"/>
+        <di:waypoint x="795" y="103"/>
+        <di:waypoint x="1050" y="103.0"/>
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="865" y="80" width="96" height="23"/>
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_13" bpmnElement="Flow_13">
+        <di:waypoint x="1235" y="103.0"/>
+        <di:waypoint x="1430" y="103.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_14" bpmnElement="Flow_14">
+        <di:waypoint x="384" y="683.0"/>
+        <di:waypoint x="460" y="683.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_15" bpmnElement="Flow_15">
+        <di:waypoint x="592" y="683.0"/>
+        <di:waypoint x="610" y="683.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_Flow_16" bpmnElement="Flow_16">
+        <di:waypoint x="742" y="683.0"/>
+        <di:waypoint x="830" y="683.0"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_MessageFlow_1" bpmnElement="MessageFlow_1">
+        <di:waypoint x="366.0" y="243"/>
+        <di:waypoint x="366" y="550"/>
+        <di:waypoint x="366.0" y="665"/>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="DI_MessageFlow_2" bpmnElement="MessageFlow_2">
+        <di:waypoint x="676.0" y="645"/>
+        <di:waypoint x="676" y="548"/>
+        <di:waypoint x="653" y="548"/>
+        <di:waypoint x="653.0" y="223"/>
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
