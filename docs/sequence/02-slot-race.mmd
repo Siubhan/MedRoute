@@ -1,0 +1,22 @@
+sequenceDiagram
+    autonumber
+    participant A as МИС A
+    participant C as МИС C
+    participant B as МИС B
+    participant DB as БД МИС B
+    Note over A,C: Обе МО допущены к одному слоту, свободно одно место
+    par Запрос A
+        A->>B: POST /appointments, ключ K1
+    and Запрос C
+        C->>B: POST /appointments, ключ K2
+    end
+    B->>DB: TX1: захват строки слота
+    B->>DB: TX2: попытка захвата того же слота
+    Note over DB: TX2 ожидает завершения TX1
+    B->>DB: TX1: повторная проверка, запись, итог K1 и событие
+    B->>DB: TX1: COMMIT
+    B-->>A: 201 SUCCEEDED
+    DB-->>B: TX2 получил блокировку, мест нет
+    B->>DB: TX2: сохранить отказ K2, COMMIT
+    B-->>C: 409 SLOT_UNAVAILABLE
+    Note over B,DB: Запись одна, оба результата сохранены

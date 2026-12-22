@@ -1,0 +1,24 @@
+sequenceDiagram
+    autonumber
+    participant B as МИС B
+    participant A as МИС A
+    participant DB as БД МИС A
+    Note over B,A: В A применена rev1, B уже сохранила rev2, rev3 и rev4
+    B->>A: POST /events, rev4, conclusion v2
+    A->>DB: Зафиксировать событие PENDING
+    A-->>B: 202 PENDING, пока без ACK
+    A->>B: GET /appointments/id/events?afterRevision=1
+    B-->>A: rev2 COMPLETED, rev3 conclusion v1, rev4 conclusion v2
+    A->>DB: Применить rev2
+    A->>B: GET /appointments/id/conclusions/1
+    B-->>A: Версия 1
+    A->>DB: Сохранить документ v1 и применить rev3
+    A->>B: GET /appointments/id/conclusions/2
+    B-->>A: Версия 2
+    A->>DB: Сохранить v2, применить rev4, COMMIT, event APPLIED
+    B->>A: Повтор POST /events, тот же eventId rev4
+    A-->>B: 200 DUPLICATE (ACK)
+    Note over B: Доставка rev4 подтверждена
+    B->>A: Поздняя доставка rev2 или rev3
+    A-->>B: 200 DUPLICATE / STALE
+    Note over A: Ни старое событие, ни replay BOOK rev1 не понижают last_revision

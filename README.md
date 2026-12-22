@@ -12,11 +12,13 @@
 - [Роли и доступ](docs/04-access.md)
 - [BPMN AS-IS / TO-BE](docs/bpmn/README.md)
 - [ERD и словарь данных](docs/erd/README.md)
+- [Sequence-диаграммы](docs/sequence/README.md)
+- [Интеграционный контракт](docs/api/README.md)
 
 ## План
 
 - [x] Бизнес-процесс, требования и статусы
 - [x] BPMN AS-IS / TO-BE
 - [x] ERD и модель данных
-- [ ] Интеграционный контракт
+- [x] Sequence-диаграммы и интеграционный контракт
 - [ ] Тест-кейсы и трассировка требований

@@ -1,0 +1,27 @@
+sequenceDiagram
+    autonumber
+    actor D as Врач МО A
+    participant A as МИС A
+    participant B as МИС B
+    participant DB as БД МИС B
+    D->>A: Отменить запись или само направление
+    A->>A: Сохранить intent и ключ отмены K2
+    A->>B: POST /appointments/id/cancel, K2, причина
+    B->>DB: Проверить запись, право, состояние и ключ
+    B->>DB: Отменить запись, освободить место, сохранить исход и событие
+    B->>DB: COMMIT
+    alt Ответ получен
+        B-->>A: 200 SUCCEEDED, CANCELLED
+    else Тайм-аут
+        B--xA: Ответ потерян
+        A->>A: Перезапуск, восстановить K2 и intent
+        A->>B: GET /commands/K2
+        B-->>A: 200 SUCCEEDED с сохранённым итогом
+    end
+    A->>A: Применить отмену и сохранённый intent
+    alt CANCEL_BOOKING
+        A-->>D: AWAITING_BOOKING, можно выбрать новое время
+    else CANCEL_REFERRAL
+        A-->>D: CANCELLED, направление закрыто
+    end
+    Note over A: При PROCESSING или неизвестном исходе новая запись заблокирована

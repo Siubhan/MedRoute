@@ -1,0 +1,26 @@
+sequenceDiagram
+    autonumber
+    actor D as Врач МО A
+    participant A as МИС A
+    participant B as МИС B
+    participant DB as БД МИС B
+    D->>A: Выбрать услугу и период
+    A->>B: GET /slots
+    B->>DB: Проверить договорённость, услугу и доступ слотов
+    DB-->>B: Доступные слоты и разрешения
+    B-->>A: 200 SlotList
+    A-->>D: Показать свободное время
+    D->>A: Согласовать время и подтвердить запись
+    A->>A: Сохранить направление, ключ K, BOOKING_PENDING
+    A->>B: POST /appointments, Idempotency-Key K
+    B->>DB: Проверить и захватить ключ K
+    rect rgb(239, 245, 251)
+        B->>DB: BEGIN, блокировка слота
+        B->>DB: Повторная проверка договора, услуги, места
+        B->>DB: Запись, итог команды, событие rev1
+        B->>DB: COMMIT
+    end
+    DB-->>B: AppointmentSnapshot, revision 1
+    B-->>A: 201 SUCCEEDED
+    A->>A: Применить итог и сохранить проекцию
+    A-->>D: Запись подтверждена

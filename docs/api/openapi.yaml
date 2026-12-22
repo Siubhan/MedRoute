@@ -1,0 +1,1335 @@
+openapi: 3.1.0
+info:
+  title: MedRoute — интеграция МИС–МИС
+  version: 1.0.0
+  description: REST-контракт партнёрской записи, сверки состояния и обмена событиями между МИС.
+servers:
+- &id001
+  url: https://mis-b.example
+  description: МИС получателя записи (операции slots, appointments, commands, conclusions).
+- &id011
+  url: https://mis-a.example
+  description: МИС отправителя направления (операция events). Базовый адрес конкретной МИС настраивается
+    при подключении.
+security:
+- IntegrationBearer: []
+tags:
+- name: Расписание
+- name: Запись
+- name: Сверка
+- name: Заключение
+- name: События
+paths:
+  /v1/organizations/{orgCode}/slots:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    get:
+      operationId: listPartnerSlots
+      summary: Найти доступные слоты
+      tags:
+      - Расписание
+      description: Период [from, to), выдача по startsAt. Проверяются МО вызывающей МИС, договорённости
+        по услуге, партнёрская доступность и свободные места. Выдача не резервирует слот. Для ALLOWLIST
+        МО должна входить в список конкретного слота. При отсутствии подходящей договорённости возвращается
+        403; при отсутствии свободных мест — 200 с пустым items.
+      parameters:
+      - $ref: '#/components/parameters/ActorRef'
+      - name: serviceCode
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 100
+        example: CONSULT-01
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date-time
+        example: '2027-01-15T00:00:00+03:00'
+      - name: to
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date-time
+        example: '2027-01-16T00:00:00+03:00'
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+        description: Непрозрачный курсор следующей страницы.
+      responses:
+        '200':
+          description: Доступные слоты
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SlotList'
+              example:
+                items:
+                - &id013
+                  slotId: 20000000-0000-4000-8000-000000000001
+                  serviceId: 20000000-0000-4000-8000-000000000002
+                  serviceCode: CONSULT-01
+                  practitionerRef: PRACTITIONER-B-01
+                  startsAt: '2027-01-15T10:00:00+03:00'
+                  endsAt: '2027-01-15T10:30:00+03:00'
+                  freePlaces: 1
+                  agreementIds:
+                  - 20000000-0000-4000-8000-000000000003
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '400': &id002
+          $ref: '#/components/responses/BadRequest'
+        '401': &id003
+          $ref: '#/components/responses/Unauthorized'
+        '403': &id004
+          $ref: '#/components/responses/Forbidden'
+        '429': &id005
+          $ref: '#/components/responses/RateLimited'
+        '503': &id006
+          $ref: '#/components/responses/Unavailable'
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/appointments:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    post:
+      operationId: bookAppointment
+      summary: Записать по направлению
+      tags:
+      - Запись
+      description: Доступ проверяется повторно. МИС получателя сопоставляет пациента, сверяет услугу,
+        договорённость и слот, атомарно создаёт запись и фиксирует итог. Известный ключ с идентичным запросом
+        воспроизводит исходный результат, в том числе после отзыва разрешения на новые записи. Повторный
+        ответ не должен перезаписать более свежую проекцию отправителя. 202 означает ожидание, не подтверждение.
+      parameters:
+      - $ref: '#/components/parameters/ActorRef'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookingCommand'
+            example: &id014
+              referralId: 10000000-0000-4000-8000-000000000001
+              patientRef: PATIENT-A-001
+              referringPractitionerRef: PRACTITIONER-A-01
+              reason: Учебное направление на консультацию
+              serviceId: 20000000-0000-4000-8000-000000000002
+              slotId: 20000000-0000-4000-8000-000000000001
+              agreementId: 20000000-0000-4000-8000-000000000003
+      responses:
+        '201':
+          description: Запись создана; повтор успешной команды воспроизводит этот результат
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri-reference
+              example: /v1/organizations/MO-B/appointments/20000000-0000-4000-8000-000000000004
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandSucceeded'
+              example: &id008
+                commandKey: 10000000-0000-4000-8000-000000000002
+                state: SUCCEEDED
+                appointment: &id015
+                  appointmentId: 20000000-0000-4000-8000-000000000004
+                  referralId: 10000000-0000-4000-8000-000000000001
+                  providerOrgCode: MO-B
+                  referringOrgCode: MO-A
+                  slotId: 20000000-0000-4000-8000-000000000001
+                  serviceId: 20000000-0000-4000-8000-000000000002
+                  startsAt: '2027-01-15T10:00:00+03:00'
+                  endsAt: '2027-01-15T10:30:00+03:00'
+                  status: BOOKED
+                  revision: 1
+                  latestConclusionVersion: 0
+        '202':
+          description: Команда обрабатывается; проверить /commands/{commandKey}
+          headers: &id007
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+              description: Рекомендуемый интервал до сверки в секундах.
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandProcessing'
+              example: &id019
+                commandKey: 10000000-0000-4000-8000-000000000002
+                state: PROCESSING
+        '409':
+          description: Однозначный бизнес-отказ (слот, договор, услуга, активная запись) либо повтор ключа
+            с иным содержимым
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example: &id017
+                type: https://medroute.example/problems/slot-unavailable
+                title: Слот недоступен
+                status: 409
+                code: SLOT_UNAVAILABLE
+                detail: Свободных мест больше нет.
+                correlationId: 11111111-1111-4111-8111-111111111111
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/appointments/{appointmentId}/cancel:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    - $ref: '#/components/parameters/AppointmentId'
+    post:
+      operationId: cancelAppointment
+      summary: Отменить подтверждённую запись
+      tags:
+      - Запись
+      description: Применяется только к записи данной отправляющей МО, до начала времени приёма, пока
+        статус BOOKED. МИС получателя освобождает будущее место, сохраняет итог и событие атомарно. Отзыв
+        новой записи не запрещает отмену старой. Повторы с тем же ключом возвращают первоначальный итог;
+        при неизвестном результате блокируется повторная запись.
+      parameters:
+      - $ref: '#/components/parameters/ActorRef'
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancellationCommand'
+            example:
+              reason: Изменились планы пациента
+      responses:
+        '200':
+          description: Отмена подтверждена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandSucceeded'
+              example: &id018
+                commandKey: 10000000-0000-4000-8000-000000000003
+                state: SUCCEEDED
+                appointment: &id016
+                  appointmentId: 20000000-0000-4000-8000-000000000004
+                  referralId: 10000000-0000-4000-8000-000000000001
+                  providerOrgCode: MO-B
+                  referringOrgCode: MO-A
+                  slotId: 20000000-0000-4000-8000-000000000001
+                  serviceId: 20000000-0000-4000-8000-000000000002
+                  startsAt: '2027-01-15T10:00:00+03:00'
+                  endsAt: '2027-01-15T10:30:00+03:00'
+                  status: CANCELLED
+                  revision: 2
+                  latestConclusionVersion: 0
+                  cancelReason: Изменились планы пациента
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '202':
+          description: Отмена ещё обрабатывается
+          headers: *id007
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandProcessing'
+              example:
+                commandKey: 10000000-0000-4000-8000-000000000003
+                state: PROCESSING
+        '409':
+          description: Приём уже завершён / состояние не допускает отмену или ключ повторён с другим содержимым
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://medroute.example/problems/invalid-appointment-state
+                title: Отмена недоступна
+                status: 409
+                code: INVALID_APPOINTMENT_STATE
+                detail: Приём завершён.
+                correlationId: 11111111-1111-4111-8111-111111111111
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+        '404': &id009
+          $ref: '#/components/responses/NotFound'
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/commands/{commandKey}:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    - $ref: '#/components/parameters/CommandKey'
+    get:
+      operationId: getCommandState
+      summary: Сверить результат исходной команды
+      tags:
+      - Сверка
+      description: Поиск по аутентифицированной МО отправителя, ключу и целевой МО. 200 содержит PROCESSING,
+        SUCCEEDED или REJECTED. REJECTED — сохранённый однозначный отказ с исходной причиной. 404 по первоначальному
+        маршруту допускает повтор только исходной команды с тем же ключом и содержимым; не означает гарантии,
+        что команда не в пути. Действие разрешено для прежних команд после отзыва партнёрской записи.
+      responses:
+        '200':
+          description: Текущее состояние команды
+          headers: *id007
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandState'
+              example: *id008
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+        '404': *id009
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/appointments/{appointmentId}:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    - $ref: '#/components/parameters/AppointmentId'
+    get:
+      operationId: getAppointment
+      summary: Получить актуальное состояние записи
+      tags:
+      - Сверка
+      description: Используется для сверки последней ревизии и восстановления соединения. Возвращает текущую
+        ревизию записи и номер последней версии заключения. Пропущенные события восстанавливаются через
+        GET events этой записи. Доступно только соответствующей МО отправителя, в том числе после завершения
+        договорённости.
+      responses:
+        '200':
+          description: Актуальный снимок записи
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppointmentSnapshot'
+              example: &id010
+                appointmentId: 20000000-0000-4000-8000-000000000004
+                referralId: 10000000-0000-4000-8000-000000000001
+                providerOrgCode: MO-B
+                referringOrgCode: MO-A
+                slotId: 20000000-0000-4000-8000-000000000001
+                serviceId: 20000000-0000-4000-8000-000000000002
+                startsAt: '2027-01-15T10:00:00+03:00'
+                endsAt: '2027-01-15T10:30:00+03:00'
+                status: COMPLETED
+                revision: 3
+                latestConclusionVersion: 1
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+        '404': *id009
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/appointments/{appointmentId}/events:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    - $ref: '#/components/parameters/AppointmentId'
+    get:
+      operationId: listAppointmentEvents
+      summary: Восстановить пропущенные события
+      tags:
+      - Сверка
+      description: Возвращает события по записи с ревизией строго больше afterRevision, в порядке возрастания.
+        Выдача не помечает события доставленными; ACK отправляется только после локальной фиксации. При
+        наличии следующей страницы в nextAfterRevision возвращается ревизия последнего события страницы.
+        Доступ сохраняется для уже созданной записи после окончания договорённости.
+      parameters:
+      - name: afterRevision
+        in: query
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+        example: 2
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      responses:
+        '200':
+          description: События в порядке ревизий
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPage'
+              example:
+                items:
+                - &id012
+                  eventId: 20000000-0000-4000-8000-000000000005
+                  type: CONCLUSION_AVAILABLE
+                  occurredAt: '2027-01-15T11:00:00+03:00'
+                  appointment: *id010
+                  conclusionVersion: 1
+                currentRevision: 3
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '409':
+          description: Запрошена ревизия новее текущей
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://medroute.example/problems/invalid-revision
+                title: Недопустимая ревизия
+                status: 409
+                code: INVALID_REVISION
+                detail: Запрошенная ревизия больше текущей.
+                correlationId: 11111111-1111-4111-8111-111111111111
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+        '404': *id009
+    servers:
+    - *id011
+  /v1/organizations/{orgCode}/appointments/{appointmentId}/conclusions/{version}:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    - $ref: '#/components/parameters/AppointmentId'
+    - $ref: '#/components/parameters/ConclusionVersion'
+    get:
+      operationId: getConclusion
+      summary: Получить версию заключения
+      tags:
+      - Заключение
+      description: Получение конкретной неизменяемой версии по ранее созданной записи. Событие CONCLUSION_AVAILABLE
+        или CONCLUSION_REVISED содержит номер версии; при сверке также доступны пропущенные версии. Завершение
+        договорённости не закрывает доступ по прежней записи.
+      responses:
+        '200':
+          description: Версия заключения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConclusionVersion'
+              example: &id020
+                appointmentId: 20000000-0000-4000-8000-000000000004
+                version: 1
+                authorRef: PRACTITIONER-B-01
+                createdAt: '2027-01-15T11:00:00+03:00'
+                text: Учебный пример заключения.
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+        '404': *id009
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/events:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    post:
+      operationId: receiveEvent
+      summary: Принять событие партнёра
+      tags:
+      - События
+      description: Вызов со стороны МИС получателя записи в МИС отправителя направления. Проверяются отправляющая
+        МО и соответствие записи/направления. Снимок соответствует ревизии в событии, а не произвольному
+        текущему состоянию. Для заключения МИС отправителя получает указанную версию через GET conclusion.
+        После применения или безопасного пропуска дубликата возвращается ACK; при разрыве версий событие
+        сохраняется PENDING и инициируется сверка, без ACK.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateEvent'
+            example: *id012
+      responses:
+        '200':
+          description: 'ACK: событие применено, уже обработано или безопасно пропущено как устаревшее'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventAck'
+              example:
+                eventId: 20000000-0000-4000-8000-000000000005
+                state: APPLIED
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '202':
+          description: Событие принято на сверку; доставка ещё не подтверждена
+          headers: *id007
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventPending'
+              example:
+                eventId: 20000000-0000-4000-8000-000000000005
+                state: PENDING
+        '409':
+          description: Тот же eventId использован для другого содержания
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+              example:
+                type: https://medroute.example/problems/event-id-conflict
+                title: Конфликт события
+                status: 409
+                code: EVENT_ID_CONFLICT
+                detail: Идентификатор уже связан с другим событием.
+                correlationId: 11111111-1111-4111-8111-111111111111
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+              description: Идентификатор запроса.
+        '400': *id002
+        '401': *id003
+        '403': *id004
+        '429': *id005
+        '503': *id006
+        '404': *id009
+    servers:
+    - *id011
+components:
+  securitySchemes:
+    IntegrationBearer:
+      type: http
+      scheme: bearer
+      description: Серверные учётные данные интеграции с однозначным контекстом МО и разрешёнными операциями.
+        Идентификаторы из запроса не заменяют аутентификацию.
+  parameters:
+    OrgCode:
+      name: orgCode
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/OrganizationCode'
+      description: Целевая МО внутри вызываемой МИС.
+      example: MO-B
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Уникальный ключ команды, неизменный при повторах.
+      example: 10000000-0000-4000-8000-000000000002
+    ActorRef:
+      name: X-Actor-Ref
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+      description: Идентификатор инициатора в авторизованной МИС отправителя; не средство аутентификации.
+      example: PRACTITIONER-A-01
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: Идентификатор для трассировки запроса. При отсутствии создаётся сервером.
+    CommandKey:
+      name: commandKey
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 10000000-0000-4000-8000-000000000002
+    AppointmentId:
+      name: appointmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      example: 20000000-0000-4000-8000-000000000004
+    ConclusionVersion:
+      name: version
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+      example: 1
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/invalid-request
+            title: Некорректный запрос
+            status: 400
+            code: INVALID_REQUEST
+            detail: Проверьте обязательные поля, формат и диапазон дат.
+            correlationId: 11111111-1111-4111-8111-111111111111
+      headers:
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+    Unauthorized:
+      description: Требуется аутентификация
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+          example: Bearer
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/unauthenticated
+            title: Требуется аутентификация
+            status: 401
+            code: UNAUTHENTICATED
+            detail: Нет действительных учётных данных интеграции.
+            correlationId: 11111111-1111-4111-8111-111111111111
+    Forbidden:
+      description: Доступ запрещён
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/forbidden
+            title: Доступ запрещён
+            status: 403
+            code: FORBIDDEN
+            detail: Операция недоступна для текущего участника.
+            correlationId: 11111111-1111-4111-8111-111111111111
+      headers:
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+    NotFound:
+      description: Ресурс не найден
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/resource-not-found
+            title: Ресурс не найден
+            status: 404
+            code: RESOURCE_NOT_FOUND
+            detail: Ресурс не найден в разрешённой области доступа.
+            correlationId: 11111111-1111-4111-8111-111111111111
+      headers:
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+    Conflict:
+      description: Конфликт
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/slot-unavailable
+            title: Конфликт
+            status: 409
+            code: SLOT_UNAVAILABLE
+            detail: Свободных мест больше нет.
+            correlationId: 11111111-1111-4111-8111-111111111111
+      headers:
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+    Unprocessable:
+      description: Данные не разрешены
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/patient-not-resolved
+            title: Данные не разрешены
+            status: 422
+            code: PATIENT_NOT_RESOLVED
+            detail: Не удалось однозначно связать пациента с локальной записью.
+            correlationId: 11111111-1111-4111-8111-111111111111
+      headers:
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+    RateLimited:
+      description: Слишком много запросов
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+          description: Интервал ожидания в секундах, если известен.
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/rate-limited
+            title: Слишком много запросов
+            status: 429
+            code: RATE_LIMITED
+            detail: Повторите запрос после указанного интервала.
+            correlationId: 11111111-1111-4111-8111-111111111111
+    Unavailable:
+      description: Сервис недоступен
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+          description: Интервал ожидания в секундах, если известен.
+        X-Correlation-ID:
+          schema:
+            type: string
+            format: uuid
+          description: Идентификатор запроса.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://medroute.example/problems/temporarily-unavailable
+            title: Сервис недоступен
+            status: 503
+            code: TEMPORARILY_UNAVAILABLE
+            detail: Повторите запрос или проверьте состояние исходной команды.
+            correlationId: 11111111-1111-4111-8111-111111111111
+  schemas:
+    OrganizationCode:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Согласованный код МО из справочника интеграции, не локальный PK.
+    Slot:
+      type: object
+      additionalProperties: false
+      required:
+      - slotId
+      - serviceId
+      - serviceCode
+      - practitionerRef
+      - startsAt
+      - endsAt
+      - freePlaces
+      - agreementIds
+      properties:
+        slotId:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+          description: Идентификатор услуги в МИС получателя.
+        serviceCode:
+          type: string
+          minLength: 1
+          maxLength: 100
+        practitionerRef:
+          type: string
+          minLength: 1
+          maxLength: 128
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        freePlaces:
+          type: integer
+          minimum: 1
+        agreementIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          minItems: 1
+          uniqueItems: true
+      examples:
+      - *id013
+    SlotList:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Slot'
+        nextCursor:
+          type: string
+          minLength: 1
+      examples:
+      - items:
+        - *id013
+      - items: []
+    BookingCommand:
+      type: object
+      additionalProperties: false
+      required:
+      - referralId
+      - patientRef
+      - referringPractitionerRef
+      - reason
+      - serviceId
+      - slotId
+      - agreementId
+      properties:
+        referralId:
+          type: string
+          format: uuid
+          description: Стабильный идентификатор направления у отправителя.
+        patientRef:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Внешняя ссылка для согласованного механизма идентификации пациента.
+        referringPractitionerRef:
+          type: string
+          minLength: 1
+          maxLength: 128
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 4000
+        serviceId:
+          type: string
+          format: uuid
+          description: Услуга получателя из выдачи слотов.
+        slotId:
+          type: string
+          format: uuid
+        agreementId:
+          type: string
+          format: uuid
+          description: Одно из разрешений, возвращённых с выбранным слотом.
+      examples:
+      - *id014
+    CancellationCommand:
+      type: object
+      additionalProperties: false
+      required:
+      - reason
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      examples:
+      - reason: Изменились планы пациента
+    AppointmentSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+      - appointmentId
+      - referralId
+      - providerOrgCode
+      - referringOrgCode
+      - slotId
+      - serviceId
+      - startsAt
+      - endsAt
+      - status
+      - revision
+      - latestConclusionVersion
+      properties:
+        appointmentId:
+          type: string
+          format: uuid
+        referralId:
+          type: string
+          format: uuid
+        providerOrgCode:
+          $ref: '#/components/schemas/OrganizationCode'
+        referringOrgCode:
+          $ref: '#/components/schemas/OrganizationCode'
+        slotId:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+          - BOOKED
+          - COMPLETED
+          - CANCELLED
+          - NO_SHOW
+        revision:
+          type: integer
+          minimum: 1
+        latestConclusionVersion:
+          type: integer
+          minimum: 0
+        cancelReason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      allOf:
+      - if:
+          properties:
+            status:
+              const: CANCELLED
+        then:
+          required:
+          - cancelReason
+        else:
+          not:
+            required:
+            - cancelReason
+      examples:
+      - *id015
+      - *id016
+      - *id010
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+      - type
+      - title
+      - status
+      - code
+      - correlationId
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          enum:
+          - INVALID_REQUEST
+          - UNAUTHENTICATED
+          - FORBIDDEN
+          - RESOURCE_NOT_FOUND
+          - AGREEMENT_NOT_ACTIVE
+          - SERVICE_NOT_ALLOWED
+          - SLOT_NOT_EXPOSED
+          - SLOT_UNAVAILABLE
+          - SLOT_IN_PAST
+          - PATIENT_NOT_RESOLVED
+          - APPOINTMENT_ALREADY_BOOKED
+          - INVALID_APPOINTMENT_STATE
+          - IDEMPOTENCY_CONFLICT
+          - EVENT_ID_CONFLICT
+          - INVALID_REVISION
+          - TEMPORARILY_UNAVAILABLE
+          - RATE_LIMITED
+        detail:
+          type: string
+        correlationId:
+          type: string
+          format: uuid
+      examples:
+      - *id017
+    CommandSucceeded:
+      type: object
+      additionalProperties: false
+      required:
+      - commandKey
+      - state
+      - appointment
+      properties:
+        commandKey:
+          type: string
+          format: uuid
+        state:
+          const: SUCCEEDED
+        appointment:
+          $ref: '#/components/schemas/AppointmentSnapshot'
+      examples:
+      - *id008
+      - *id018
+    CommandProcessing:
+      type: object
+      additionalProperties: false
+      required:
+      - commandKey
+      - state
+      properties:
+        commandKey:
+          type: string
+          format: uuid
+        state:
+          const: PROCESSING
+      examples:
+      - *id019
+    CommandRejected:
+      type: object
+      additionalProperties: false
+      required:
+      - commandKey
+      - state
+      - problem
+      properties:
+        commandKey:
+          type: string
+          format: uuid
+        state:
+          const: REJECTED
+        problem:
+          $ref: '#/components/schemas/Problem'
+      examples:
+      - commandKey: 10000000-0000-4000-8000-000000000002
+        state: REJECTED
+        problem: *id017
+    CommandState:
+      oneOf:
+      - $ref: '#/components/schemas/CommandSucceeded'
+      - $ref: '#/components/schemas/CommandProcessing'
+      - $ref: '#/components/schemas/CommandRejected'
+      discriminator:
+        propertyName: state
+        mapping:
+          SUCCEEDED: '#/components/schemas/CommandSucceeded'
+          PROCESSING: '#/components/schemas/CommandProcessing'
+          REJECTED: '#/components/schemas/CommandRejected'
+    ConclusionVersion:
+      type: object
+      additionalProperties: false
+      required:
+      - appointmentId
+      - version
+      - authorRef
+      - createdAt
+      - text
+      properties:
+        appointmentId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+        authorRef:
+          type: string
+          minLength: 1
+          maxLength: 128
+        createdAt:
+          type: string
+          format: date-time
+        text:
+          type: string
+          minLength: 1
+          maxLength: 40000
+        changeReason:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      allOf:
+      - if:
+          properties:
+            version:
+              minimum: 2
+        then:
+          required:
+          - changeReason
+      examples:
+      - *id020
+    UpdateEvent:
+      type: object
+      additionalProperties: false
+      required:
+      - eventId
+      - type
+      - occurredAt
+      - appointment
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+          - APPOINTMENT_BOOKED
+          - APPOINTMENT_CANCELLED
+          - APPOINTMENT_COMPLETED
+          - APPOINTMENT_NO_SHOW
+          - CONCLUSION_AVAILABLE
+          - CONCLUSION_REVISED
+        occurredAt:
+          type: string
+          format: date-time
+        appointment:
+          $ref: '#/components/schemas/AppointmentSnapshot'
+        conclusionVersion:
+          type: integer
+          minimum: 1
+      allOf:
+      - if:
+          properties:
+            type:
+              enum:
+              - CONCLUSION_AVAILABLE
+              - CONCLUSION_REVISED
+        then:
+          required:
+          - conclusionVersion
+          properties:
+            appointment:
+              properties:
+                status:
+                  const: COMPLETED
+                latestConclusionVersion:
+                  minimum: 1
+        else:
+          not:
+            required:
+            - conclusionVersion
+      - if:
+          properties:
+            type:
+              const: APPOINTMENT_BOOKED
+        then:
+          properties:
+            appointment:
+              properties:
+                status:
+                  const: BOOKED
+      - if:
+          properties:
+            type:
+              const: APPOINTMENT_CANCELLED
+        then:
+          properties:
+            appointment:
+              properties:
+                status:
+                  const: CANCELLED
+      - if:
+          properties:
+            type:
+              const: APPOINTMENT_COMPLETED
+        then:
+          properties:
+            appointment:
+              properties:
+                status:
+                  const: COMPLETED
+      - if:
+          properties:
+            type:
+              const: APPOINTMENT_NO_SHOW
+        then:
+          properties:
+            appointment:
+              properties:
+                status:
+                  const: NO_SHOW
+      - if:
+          properties:
+            type:
+              const: CONCLUSION_AVAILABLE
+        then:
+          properties:
+            conclusionVersion:
+              const: 1
+            appointment:
+              properties:
+                latestConclusionVersion:
+                  const: 1
+      - if:
+          properties:
+            type:
+              const: CONCLUSION_REVISED
+        then:
+          properties:
+            conclusionVersion:
+              minimum: 2
+            appointment:
+              properties:
+                latestConclusionVersion:
+                  minimum: 2
+      examples:
+      - *id012
+    EventAck:
+      type: object
+      additionalProperties: false
+      required:
+      - eventId
+      - state
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum:
+          - APPLIED
+          - DUPLICATE
+          - STALE
+      examples:
+      - eventId: 20000000-0000-4000-8000-000000000005
+        state: APPLIED
+    EventPending:
+      type: object
+      additionalProperties: false
+      required:
+      - eventId
+      - state
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        state:
+          const: PENDING
+      examples:
+      - eventId: 20000000-0000-4000-8000-000000000005
+        state: PENDING
+    EventPage:
+      type: object
+      additionalProperties: false
+      required:
+      - items
+      - currentRevision
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UpdateEvent'
+        currentRevision:
+          type: integer
+          minimum: 1
+        nextAfterRevision:
+          type: integer
+          minimum: 0
+      examples:
+      - items:
+        - *id012
+        currentRevision: 3

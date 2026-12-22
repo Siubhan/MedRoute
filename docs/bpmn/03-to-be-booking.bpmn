@@ -49,7 +49,7 @@
       <bpmn:outgoing>Flow_5</bpmn:outgoing>
       <bpmn:outgoing>Flow_6</bpmn:outgoing>
     </bpmn:eventBasedGateway>
-    <bpmn:intermediateCatchEvent id="A_result" name="Исход команды">
+    <bpmn:intermediateCatchEvent id="A_result" name="Ответ команды">
       <bpmn:incoming>Flow_5</bpmn:incoming>
       <bpmn:outgoing>Flow_9</bpmn:outgoing>
       <bpmn:messageEventDefinition id="EventDef_A_result" messageRef="BookOutcome"/>
@@ -63,16 +63,16 @@
     </bpmn:intermediateCatchEvent>
     <bpmn:serviceTask id="A_recovery" name="Сохранить ожидание и запустить сверку">
       <bpmn:incoming>Flow_7</bpmn:incoming>
-      <bpmn:outgoing>Flow_8</bpmn:outgoing>
+      <bpmn:incoming>Flow_Processing</bpmn:incoming><bpmn:outgoing>Flow_8</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:endEvent id="A_pending" name="Передано на сверку">
       <bpmn:incoming>Flow_8</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:exclusiveGateway id="A_decide" name="Запись создана?" default="Flow_12">
+    <bpmn:exclusiveGateway id="A_decide" name="Исход?" default="Flow_12">
       <bpmn:incoming>Flow_9</bpmn:incoming>
       <bpmn:outgoing>Flow_10</bpmn:outgoing>
       <bpmn:outgoing>Flow_12</bpmn:outgoing>
-    </bpmn:exclusiveGateway>
+    <bpmn:outgoing>Flow_Processing</bpmn:outgoing></bpmn:exclusiveGateway>
     <bpmn:serviceTask id="A_save" name="Сохранить ID записи и время">
       <bpmn:incoming>Flow_10</bpmn:incoming>
       <bpmn:outgoing>Flow_11</bpmn:outgoing>
@@ -96,11 +96,11 @@
     <bpmn:sequenceFlow id="Flow_7" sourceRef="A_timeout" targetRef="A_recovery"/>
     <bpmn:sequenceFlow id="Flow_8" sourceRef="A_recovery" targetRef="A_pending"/>
     <bpmn:sequenceFlow id="Flow_9" sourceRef="A_result" targetRef="A_decide"/>
-    <bpmn:sequenceFlow id="Flow_10" sourceRef="A_decide" targetRef="A_save" name="Да"/>
+    <bpmn:sequenceFlow id="Flow_10" sourceRef="A_decide" targetRef="A_save" name="Создана"/>
     <bpmn:sequenceFlow id="Flow_11" sourceRef="A_save" targetRef="A_success"/>
-    <bpmn:sequenceFlow id="Flow_12" sourceRef="A_decide" targetRef="A_show" name="Нет: отказ"/>
+    <bpmn:sequenceFlow id="Flow_12" sourceRef="A_decide" targetRef="A_show" name="Отказ"/>
     <bpmn:sequenceFlow id="Flow_13" sourceRef="A_show" targetRef="A_rejected"/>
-  </bpmn:process>
+  <bpmn:sequenceFlow id="Flow_Processing" sourceRef="A_decide" targetRef="A_recovery" name="202 PROCESSING"/></bpmn:process>
   <bpmn:process id="Process_B" isExecutable="false">
     <bpmn:startEvent id="B_start" name="Команда записи">
       <bpmn:outgoing>Flow_14</bpmn:outgoing>
@@ -110,7 +110,7 @@
       <bpmn:incoming>Flow_14</bpmn:incoming>
       <bpmn:outgoing>Flow_15</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:sendTask id="B_response" name="Вернуть итог команды" messageRef="BookOutcome">
+    <bpmn:sendTask id="B_response" name="Вернуть итог или PROCESSING" messageRef="BookOutcome">
       <bpmn:incoming>Flow_15</bpmn:incoming>
       <bpmn:outgoing>Flow_16</bpmn:outgoing>
     </bpmn:sendTask>
@@ -257,10 +257,7 @@
       <bpmndi:BPMNEdge id="DI_Flow_10" bpmnElement="Flow_10">
         <di:waypoint x="1090" y="278.0"/>
         <di:waypoint x="1190" y="278.0"/>
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1120" y="250" width="42" height="22"/>
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
+        <bpmndi:BPMNLabel><dc:Bounds x="1100" y="250" width="70" height="21"/></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="DI_Flow_11" bpmnElement="Flow_11">
         <di:waypoint x="1322" y="278.0"/>
         <di:waypoint x="1500" y="278.0"/>
@@ -269,10 +266,7 @@
         <di:waypoint x="1065.0" y="253"/>
         <di:waypoint x="1065" y="118"/>
         <di:waypoint x="1255" y="118.0"/>
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="1090" y="93" width="76" height="23"/>
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNEdge>
+        <bpmndi:BPMNLabel><dc:Bounds x="1090" y="93" width="76" height="23"/></bpmndi:BPMNLabel></bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="DI_Flow_13" bpmnElement="Flow_13">
         <di:waypoint x="1423" y="118.0"/>
         <di:waypoint x="1500" y="118.0"/>
@@ -307,6 +301,6 @@
         <di:waypoint x="943" y="570"/>
         <di:waypoint x="943.0" y="296"/>
       </bpmndi:BPMNEdge>
-    </bpmndi:BPMNPlane>
+    <bpmndi:BPMNEdge id="DI_Flow_Processing" bpmnElement="Flow_Processing"><di:waypoint x="1065.0" y="303.0"/><di:waypoint x="1065" y="350"/><di:waypoint x="1060" y="350"/><di:waypoint x="1060.0" y="390.0"/><bpmndi:BPMNLabel><dc:Bounds x="1075" y="332" width="135" height="23"/></bpmndi:BPMNLabel></bpmndi:BPMNEdge></bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
 </bpmn:definitions>

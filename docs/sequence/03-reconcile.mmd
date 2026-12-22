@@ -1,0 +1,30 @@
+sequenceDiagram
+    autonumber
+    participant A as МИС A
+    participant B as МИС B
+    participant DB as БД МИС B
+    A->>A: Сохранить BOOKING_PENDING и исходную команду K
+    A->>B: POST /appointments, ключ K
+    B->>DB: Запись и итог K, COMMIT
+    DB-->>B: SUCCEEDED, revision 1
+    B--xA: 201, ответ потерян
+    Note over A: Новый слот недоступен для записи до сверки
+    A->>B: GET /commands/K
+    alt Итог известен
+        B-->>A: 200 SUCCEEDED или REJECTED
+        A->>A: Применить итог без регресса ревизии
+    else Команда обрабатывается
+        B-->>A: 200 PROCESSING
+        A->>A: Сохранить ожидание, повторить сверку позже
+    else Ключ не найден
+        B-->>A: 404 RESOURCE_NOT_FOUND
+        A->>B: POST /appointments, тот же K и тело
+        B->>DB: Проверить ключ и неизменность запроса
+        alt K уже зафиксирован
+            DB-->>B: Исходный сохранённый итог
+        else K отсутствует
+            B->>DB: Выполнить команду атомарно
+        end
+        B-->>A: Исходный итог или 202 PROCESSING
+        A->>A: При известном исходе обновить направление
+    end
