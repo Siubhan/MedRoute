@@ -1,5 +1,6 @@
 from datetime import datetime
 from uuid import UUID
+from typing import Literal
 from fastapi import APIRouter,Depends,HTTPException,Query,Request
 from sqlalchemy import select
 from .auth import Actor,roles
@@ -28,11 +29,47 @@ def new_referral(data:ReferralInput,request:Request,actor:Actor=Depends(roles("D
         return referral_view(db,ref)
 
 @router.get("/referrals")
-def referrals(request:Request,actor:Actor=Depends(roles("DOCTOR"))):
+def referrals(request:Request,actor:Actor=Depends(roles("DOCTOR")),
+              scope:Literal["all","active","to_book","history"]="all",
+              offset:int=Query(default=0,ge=0),limit:int=Query(default=100,ge=1,le=100)):
     with request.app.state.sessions() as db:
-        refs=db.scalars(select(Referral).where(Referral.sender_org_id==actor.org_id,
-               Referral.author_id==actor.practitioner_id).order_by(Referral.created_at.desc()).limit(100))
-        return {"items":[referral_view(db,r) for r in refs]}
+        stmt=select(Referral).where(Referral.sender_org_id==actor.org_id,
+                                    Referral.author_id==actor.practitioner_id)
+        if scope=="active":
+            stmt=stmt.where(Referral.status.not_in(["CLOSED","CANCELLED"]))
+        elif scope=="to_book":
+            stmt=stmt.where(Referral.status.in_(["DRAFT","AWAITING_BOOKING"]))
+        elif scope=="history":
+            stmt=stmt.where(Referral.status.in_(["CLOSED","CANCELLED"]))
+        refs=db.scalars(stmt.order_by(Referral.created_at.desc(),Referral.id.desc())
+                       .offset(offset).limit(limit+1)).all()
+        return {"items":[referral_view(db,r) for r in refs[:limit]],
+                "nextOffset":offset+limit if len(refs)>limit else None}
+
+@router.get("/outgoing-appointments")
+def outgoing_appointments(request:Request,actor:Actor=Depends(roles("DOCTOR")),
+                          scope:Literal["all","active","history"]="all",
+                          offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=100)):
+    with request.app.state.sessions() as db:
+        stmt=(select(RemoteAppointment,Referral,Patient.display_name,Service.name,Organization.name)
+              .select_from(RemoteAppointment)
+              .join(Referral,Referral.id==RemoteAppointment.referral_id)
+              .join(Patient,Patient.id==Referral.patient_id)
+              .join(Service,Service.id==Referral.service_id)
+              .join(Organization,Organization.id==RemoteAppointment.receiver_org_id)
+              .where(Referral.sender_org_id==actor.org_id,Referral.author_id==actor.practitioner_id))
+        if scope=="active":
+            stmt=stmt.where(RemoteAppointment.status=="BOOKED")
+        elif scope=="history":
+            stmt=stmt.where(RemoteAppointment.status!="BOOKED")
+        rows=db.execute(stmt.order_by(RemoteAppointment.starts_at.desc(),RemoteAppointment.id.desc())
+                        .offset(offset).limit(limit+1)).all()
+        return {"items":[{"appointmentId":str(a.external_appointment_id),"referralId":str(r.id),
+                          "referralStatus":r.status,"status":a.status,"patient":patient,
+                          "service":service,"provider":provider,"startsAt":a.starts_at.isoformat(),
+                          "endsAt":a.ends_at.isoformat()}
+                         for a,r,patient,service,provider in rows[:limit]],
+                "nextOffset":offset+limit if len(rows)>limit else None}
 
 @router.get("/referrals/{ref_id}")
 def referral(ref_id:UUID,request:Request,actor:Actor=Depends(roles("DOCTOR"))):

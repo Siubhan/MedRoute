@@ -56,6 +56,15 @@ def test_browser_full_workflow(demo_databases,demo_credentials):
             ref=next(r for r in doctor.request.get(str(a.base_url).rstrip("/")+"/local/referrals").json()["items"]
                      if r["reason"]=="Синтетический браузерный сценарий")
             aid=ref["appointments"][0]["appointmentId"]
+            doctor.get_by_role("button",name="Записи",exact=True).click()
+            record=doctor.locator(f'[data-outgoing-appt-id="{aid}"]')
+            record.get_by_text("Записан",exact=True).wait_for()
+            doctor.set_viewport_size({"width":390,"height":844});no_overflow(doctor)
+            doctor.set_viewport_size({"width":1280,"height":800})
+            record.get_by_role("button",name="Открыть направление",exact=True).click()
+            doctor.locator("#ref-detail").get_by_text("Запись подтверждена",exact=True).wait_for()
+            doctor.locator("#ref-detail").get_by_text("Отменить запись",exact=True).first.wait_for()
+            doctor.locator("#ref-detail").get_by_text("Отменить направление",exact=True).first.wait_for()
             no_overflow(doctor)
             if dest:=os.getenv("MEDROUTE_SCREENSHOTS"):
                 Path(dest).mkdir(parents=True,exist_ok=True)
