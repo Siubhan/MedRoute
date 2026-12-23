@@ -61,7 +61,7 @@ def test_contract_examples_and_route_declarations():
                 for header in obj.get("headers",{}).values():
                     header=deref(header)
                     if "example" in header:validate(header["schema"],header["example"]);n+=1
-    assert n==115 and declared==expected and len(expected)==8
+    assert n==124 and declared==expected and len(expected)==9
 
 def test_invalid_contract_states():
     schemas=SPEC["components"]["schemas"]
@@ -72,9 +72,13 @@ def test_invalid_contract_states():
     assert not Draft202012Validator(book["schema"],resolver=RESOLVER).is_valid(cancel["example"])
     assert not Draft202012Validator(cancel["schema"],resolver=RESOLVER).is_valid(book["example"])
 
-def test_real_responses_for_all_eight_operations(two_mis,demo_credentials,monkeypatch):
+def test_real_responses_for_all_nine_operations(two_mis,demo_credentials,monkeypatch):
     from medroute import lifecycle
     a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    catalog=response("/services","get",b.get(ACTUAL+"/services",headers=headers(tokens)))
+    assert any(s["code"]=="CONSULT-01" for s in catalog["items"])
+    response("/services","get",b.get(ACTUAL+"/services"))
+    response("/services","get",b.get(ACTUAL+"/services",headers=headers(tokens),params={"limit":0}))
     slot=new_slot(sb);now=utcnow()
     r=b.get(ACTUAL+"/slots",headers=headers(tokens),params={"serviceCode":"CONSULT-01",
         "from":now.isoformat(),"to":(now+timedelta(days=5)).isoformat()})

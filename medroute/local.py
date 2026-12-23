@@ -17,7 +17,12 @@ def catalog(request:Request,actor:Actor=Depends(roles("DOCTOR"))):
     with request.app.state.sessions() as db:
         patients=db.scalars(select(Patient).where(Patient.organization_id==actor.org_id).order_by(Patient.display_name))
         services=db.scalars(select(Service).where(Service.organization_id==actor.org_id,Service.active.is_(True)).order_by(Service.name))
-        return {"patients":[{"id":str(p.id),"name":p.display_name} for p in patients],
+        mappings=db.execute(select(ServiceMapping.sender_service_id,Organization.external_code)
+                .select_from(ServiceMapping).join(Service,Service.id==ServiceMapping.sender_service_id)
+                .join(Organization,Organization.id==ServiceMapping.target_org_id)
+                .where(Service.organization_id==actor.org_id,Service.active.is_(True),Organization.is_local.is_(False))).all()
+        return {"mappings":[{"serviceId":str(service_id),"targetOrgCode":code} for service_id,code in mappings],
+                "patients":[{"id":str(p.id),"name":p.display_name} for p in patients],
                 "services":[{"id":str(s.id),"name":s.name} for s in services],
                 "partners":[{"code":o.external_code,"name":o.name}
                     for o in db.scalars(select(Organization).where(Organization.is_local.is_(False)).order_by(Organization.external_code))]}

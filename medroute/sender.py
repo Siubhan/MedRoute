@@ -85,10 +85,10 @@ def pending_command(db,referral_id):
 def active_projection(db,referral_id):
     return db.scalar(select(RemoteAppointment).where(RemoteAppointment.referral_id==referral_id,
                                                      RemoteAppointment.status=="BOOKED"))
-def partner_mapping(db,ref,code):
+def partner_mapping(db,ref,code,lock=False):
     org=db.scalar(select(Organization).where(Organization.external_code==code,
                                             Organization.is_local.is_(False)))
-    mapping=db.get(ServiceMapping,(ref.service_id,org.id)) if org else None
+    mapping=db.get(ServiceMapping,(ref.service_id,org.id),with_for_update={"read":True} if lock else None) if org else None
     if not mapping:
         raise HTTPException(404,"Услуга МИС партнёра не сопоставлена")
     return org,mapping
@@ -106,6 +106,7 @@ def referral_view(db,ref):
                    .order_by(OutboundCommand.created_at.desc(),OutboundCommand.command_key.desc()).limit(1))
     return {"id":str(ref.id),"status":ref.status,"revision":ref.revision,
             "patient":db.get(Patient,ref.patient_id).display_name,"service":db.get(Service,ref.service_id).name,
+            "serviceId":str(ref.service_id),
             "reason":ref.reason,"pending":pending is not None,"appointments":appointments,
             "lastError":(last.outcome or {}).get("problem",{}).get("code") if last and last.status=="REJECTED" else None}
 
@@ -136,12 +137,15 @@ def lookup_slots(app,actor,ref_id,target_code,start,end,limit,cursor=None):
         if len(ids)>1:raise ValueError
     except (PeerUnavailable,ValueError,TypeError,KeyError):
         raise HTTPException(503,"МИС партнёра не вернула корректное расписание") from None
-    if ids:
-        with app.state.sessions.begin() as db:
-            cur=db.scalar(select(ServiceMapping).where(ServiceMapping.sender_service_id==service_id,
-                          ServiceMapping.target_org_id==target_id).with_for_update())
+    # Не сохранять результат старого поиска, если администратор изменил соответствие.
+    with app.state.sessions.begin() as db:
+        cur=db.scalar(select(ServiceMapping).where(ServiceMapping.sender_service_id==service_id,
+                      ServiceMapping.target_org_id==target_id).with_for_update())
+        if cur is None or cur.external_code!=code:
+            raise HTTPException(409,"Соответствие услуг изменилось. Повторите поиск расписания.")
+        if ids:
             actual=ids.pop()
-            if cur is None or (cur.external_service_id is not None and actual!=cur.external_service_id):
+            if cur.external_service_id is not None and actual!=cur.external_service_id:
                 raise HTTPException(409,"Требуется сверка справочника услуг")
             cur.external_service_id=actual
     return payload
@@ -150,7 +154,7 @@ def prepare_booking(db,actor,ref_id,selection):
     ref=get_referral(db,actor,ref_id,lock=True)
     if ref.status not in {"DRAFT","AWAITING_BOOKING"} or pending_command(db,ref.id) or active_projection(db,ref.id):
         raise HTTPException(409,"Нельзя начать новую запись")
-    target,mapping=partner_mapping(db,ref,selection.targetOrgCode)
+    target,mapping=partner_mapping(db,ref,selection.targetOrgCode,lock=True)
     if not mapping.external_service_id or mapping.external_service_id!=selection.serviceId:
         raise HTTPException(409,"Выберите слот для указанной услуги из расписания")
     patient=db.get(Patient,ref.patient_id)
