@@ -1,0 +1,79 @@
+name: MedRoute tests
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: medroute-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres_a:
+        image: postgres:17
+        env:
+          POSTGRES_USER: medroute
+          POSTGRES_DB: medroute_a
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U medroute -d medroute_a"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      postgres_b:
+        image: postgres:17
+        env:
+          POSTGRES_USER: medroute
+          POSTGRES_DB: medroute_b
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U medroute -d medroute_b"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MEDROUTE_BROWSER_TEST: "1"
+      COMPOSE_PROJECT_NAME: medroute-ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install -r requirements-browser.txt
+          python -m pip check
+          python -m playwright install --with-deps chromium
+      - name: PostgreSQL, contract, HTTP and browser acceptance
+        env:
+          TEST_DATABASE_A: postgresql+psycopg://medroute@127.0.0.1:${{ job.services.postgres_a.ports['5432'] }}/medroute_a
+          TEST_DATABASE_B: postgresql+psycopg://medroute@127.0.0.1:${{ job.services.postgres_b.ports['5432'] }}/medroute_b
+        run: python -m pytest -q
+      - name: Validate and start isolated Compose demo
+        run: |
+          python scripts/init_env.py
+          docker compose config --quiet
+          docker compose -f compose.test.yaml config --quiet
+          docker compose up --build -d
+          for port in 8801 8802; do
+            curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 4 "http://127.0.0.1:$port/healthz" || { docker compose ps; docker compose logs --tail 50 mis-a mis-b; exit 1; }
+          done
+      - name: Stop temporary Compose demo
+        if: always()
+        run: |
+          if test -f .env; then docker compose down --volumes --remove-orphans; fi

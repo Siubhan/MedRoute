@@ -1,0 +1,142 @@
+from datetime import timedelta
+from uuid import UUID,uuid4
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select,func
+from medroute.app import create_app
+from medroute.auth import utcnow
+from medroute.models import OutboundCommand,RemoteAppointment,Appointment,Referral
+from medroute.settings import Settings
+from medroute.seed import seed_id
+from tests.test_booking import new_slot
+
+@pytest.fixture
+def two_mis(demo_databases,demo_credentials,monkeypatch):
+    tokens,password=demo_credentials
+    for c,t in tokens.items():monkeypatch.setenv("MEDROUTE_TOKEN_"+c,t)
+    aset,_,a_sessions=demo_databases["A"];bset,_,b_sessions=demo_databases["B"]
+    a_app=create_app(Settings("A",aset.database_url,"http://mis-b.test"))
+    b_app=create_app(Settings("B",bset.database_url,"http://mis-a.test"))
+    with TestClient(b_app) as b,TestClient(a_app) as a:
+        calls=[]
+        mode={"fail":None}
+        def handler(req):
+            key=req.headers.get("Idempotency-Key")
+            calls.append((req.method,req.url.path,key,req.content))
+            if req.method=="POST" and mode["fail"]=="before":
+                mode["fail"]=None
+                raise httpx.ReadTimeout("synthetic transport loss",request=req)
+            r=b.request(req.method,str(req.url),content=req.content,headers=dict(req.headers))
+            if req.method=="POST" and mode["fail"]=="after":
+                mode["fail"]=None
+                raise httpx.ReadTimeout("synthetic lost reply",request=req)
+            return httpx.Response(r.status_code,content=r.content,headers=r.headers)
+        a_app.state.peer_transport=httpx.MockTransport(handler)
+        r=a.post("/local/login",json={"login":"a-doctor","password":password})
+        assert r.status_code==200,r.text
+        csrf={"X-CSRF-Token":a.cookies["medroute_csrf_a"]}
+        yield a,b,a_sessions,b_sessions,csrf,mode,calls,password
+
+def create(a,csrf):
+    r=a.post("/local/referrals",headers=csrf,json={"patientId":str(seed_id("A","patient-A")),
+             "serviceId":str(seed_id("A","service-A")),"reason":"Тестовый запрос"})
+    assert r.status_code==201,r.text
+    return r.json()["id"]
+
+def selection(a,ref,slot):
+    now=utcnow()
+    r=a.get(f"/local/referrals/{ref}/slots",params={"targetOrgCode":"MO-B","from":now.isoformat(),
+                   "to":(now+timedelta(days=5)).isoformat(),"limit":100})
+    assert r.status_code==200,r.text
+    selected=next(x for x in r.json()["items"] if x["slotId"]==str(slot))
+    return {"targetOrgCode":"MO-B","slotId":selected["slotId"],"serviceId":selected["serviceId"],
+            "agreementId":selected["agreementIds"][0]}
+
+def test_referral_booking_both_databases(two_mis):
+    a,b,sa,sb,csrf,mode,calls,_=two_mis
+    ref=create(a,csrf);slot=new_slot(sb)
+    sel=selection(a,ref,slot)
+    r=a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel)
+    assert r.status_code==200 and r.json()["status"]=="SCHEDULED",r.text
+    aid=r.json()["appointments"][0]["appointmentId"]
+    with sa() as db:
+        projection=db.scalar(select(RemoteAppointment).where(RemoteAppointment.referral_id==UUID(ref)))
+        assert projection.external_appointment_id==UUID(aid)
+        assert db.scalar(select(OutboundCommand).where(OutboundCommand.referral_id==UUID(ref))).status=="SUCCEEDED"
+    with sb() as db:
+        assert db.get(Appointment,UUID(aid)).status=="BOOKED"
+
+@pytest.mark.parametrize("loss",["after","before"])
+def test_sender_recovery_same_key_and_no_second_booking(two_mis,loss):
+    a,b,sa,sb,csrf,mode,calls,_=two_mis
+    ref=create(a,csrf);slot=new_slot(sb);sel=selection(a,ref,slot)
+    mode["fail"]=loss
+    r=a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel)
+    assert r.json()["status"]=="BOOKING_PENDING" and r.json()["pending"]
+    attempt=a.post(f"/local/referrals/{ref}/book",headers=csrf,json={**sel,"slotId":str(new_slot(sb))})
+    assert attempt.status_code==409
+    resume=a.post(f"/local/referrals/{ref}/reconcile",headers=csrf)
+    assert resume.status_code==200 and resume.json()["status"]=="SCHEDULED",resume.text
+    posts=[c for c in calls if c[0]=="POST"]
+    assert len(posts)==(1 if loss=="after" else 2)
+    if len(posts)==2:assert posts[0][2:]==posts[1][2:]
+    with sa() as db:
+        assert db.scalar(select(func.count()).select_from(OutboundCommand).where(OutboundCommand.referral_id==UUID(ref)))==1
+    with sb() as db:
+        assert db.scalar(select(func.count()).select_from(Appointment).where(Appointment.slot_id==slot))==1
+
+def test_local_role_and_other_org_cannot_use_referral(two_mis):
+    a,b,sa,sb,csrf,mode,calls,password=two_mis
+    ref=create(a,csrf)
+    a.post("/local/login",json={"login":"c-doctor","password":password})
+    assert a.get(f"/local/referrals/{ref}").status_code==404
+    assert a.post(f"/local/referrals/{ref}/reconcile",headers={"X-CSRF-Token":a.cookies["medroute_csrf_a"]}).status_code==404
+    a.post("/local/login",json={"login":"a-admin","password":password})
+    assert a.get("/local/referrals").status_code==403
+
+def test_service_tampering_and_csrf(two_mis):
+    a,b,sa,sb,csrf,mode,calls,_=two_mis
+    ref=create(a,csrf);slot=new_slot(sb);sel=selection(a,ref,slot)
+    assert a.post(f"/local/referrals/{ref}/book",json=sel).status_code==403
+    r=a.post(f"/local/referrals/{ref}/book",headers=csrf,json={**sel,"serviceId":str(uuid4())})
+    assert r.status_code==409
+    assert a.get(f"/local/referrals/{ref}").json()["status"]=="DRAFT"
+
+def test_processing_worker_and_auth_failure_during_reconciliation(two_mis,demo_credentials):
+    from medroute.booking import claim_command,BookingInput
+    from medroute.auth import authorize_integration
+    from medroute.worker import resume_inbound
+    from medroute.models import IntegrationCredential,CommandInbox
+    a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    ref=create(a,csrf);slot=new_slot(sb);sel=selection(a,ref,slot)
+    mode["fail"]="before"
+    assert a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel).json()["pending"]
+    with sa() as db:
+        cmd=db.scalar(select(OutboundCommand).where(OutboundCommand.referral_id==UUID(ref)))
+        key=cmd.command_key;payload=cmd.request_payload
+    with sb.begin() as db:
+        ctx=authorize_integration(db,"Bearer "+tokens["A"],"MO-B")
+        claim_command(db,ctx,key,"BOOK",BookingInput.model_validate(payload).model_dump(mode="json"),
+                     "PRACTITIONER-A-01",uuid4())
+        db.get(IntegrationCredential,seed_id("B","credential-A-B")).active=False
+    try:
+        # 401 не означает отрицательный результат ранее принятой команды.
+        assert a.post(f"/local/referrals/{ref}/reconcile",headers=csrf).json()["status"]=="BOOKING_PENDING"
+        resume_inbound(b.app,seed_id("B","org-A"),key)
+        with sb() as db:assert db.get(CommandInbox,(seed_id("B","org-A"),key)).status=="SUCCEEDED"
+    finally:
+        with sb.begin() as db:db.get(IntegrationCredential,seed_id("B","credential-A-B")).active=True
+    assert a.post(f"/local/referrals/{ref}/reconcile",headers=csrf).json()["status"]=="SCHEDULED"
+
+def test_direction_required_fields_and_reverse_access(two_mis,demo_credentials):
+    a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    assert a.post("/local/referrals",headers=csrf,json={"patientId":str(seed_id("A","patient-A")),
+             "serviceId":str(seed_id("A","service-A"))}).status_code==400
+    now=utcnow()
+    reverse=a.get("/v1/organizations/MO-A/slots",headers={"Authorization":"Bearer "+tokens["B"],
+            "X-Actor-Ref":"PRACTITIONER-B-01"},params={"serviceCode":"CONSULT-01",
+             "from":now.isoformat(),"to":(now+timedelta(days=7)).isoformat()})
+    assert reverse.status_code==403

@@ -1,0 +1,68 @@
+services:
+  db-a:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: medroute_a
+      POSTGRES_USER: medroute
+      POSTGRES_PASSWORD: ${DB_A_PASSWORD:?run scripts/init_env.py}
+    volumes:
+      - db_a_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medroute -d medroute_a"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [db_a]
+  db-b:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: medroute_b
+      POSTGRES_USER: medroute
+      POSTGRES_PASSWORD: ${DB_B_PASSWORD:?run scripts/init_env.py}
+    volumes:
+      - db_b_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medroute -d medroute_b"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [db_b]
+  mis-a:
+    build: .
+    environment:
+      MEDROUTE_MIS: A
+      MEDROUTE_DATABASE_URL: postgresql+psycopg://medroute:${DB_A_PASSWORD:?run scripts/init_env.py}@db-a/medroute_a
+      MEDROUTE_PEER_URL: http://mis-b:8000
+      MEDROUTE_TOKEN_A: ${MEDROUTE_TOKEN_A:?run scripts/init_env.py}
+      MEDROUTE_TOKEN_B: ${MEDROUTE_TOKEN_B:?run scripts/init_env.py}
+      MEDROUTE_TOKEN_C: ${MEDROUTE_TOKEN_C:?run scripts/init_env.py}
+      MEDROUTE_TOKEN_D: ${MEDROUTE_TOKEN_D:?run scripts/init_env.py}
+      MEDROUTE_DEMO_PASSWORD: ${DEMO_A_PASSWORD:?run scripts/init_env.py}
+    depends_on:
+      db-a: {condition: service_healthy}
+    ports: ["127.0.0.1:8801:8000"]
+    networks: [db_a, integration]
+  mis-b:
+    build: .
+    environment:
+      MEDROUTE_MIS: B
+      MEDROUTE_DATABASE_URL: postgresql+psycopg://medroute:${DB_B_PASSWORD:?run scripts/init_env.py}@db-b/medroute_b
+      MEDROUTE_PEER_URL: http://mis-a:8000
+      MEDROUTE_TOKEN_A: ${MEDROUTE_TOKEN_A:?run scripts/init_env.py}
+      MEDROUTE_TOKEN_B: ${MEDROUTE_TOKEN_B:?run scripts/init_env.py}
+      MEDROUTE_TOKEN_C: ${MEDROUTE_TOKEN_C:?run scripts/init_env.py}
+      MEDROUTE_TOKEN_D: ${MEDROUTE_TOKEN_D:?run scripts/init_env.py}
+      MEDROUTE_DEMO_PASSWORD: ${DEMO_B_PASSWORD:?run scripts/init_env.py}
+    depends_on:
+      db-b: {condition: service_healthy}
+    ports: ["127.0.0.1:8802:8000"]
+    networks: [db_b, integration]
+networks:
+  db_a:
+    internal: true
+  db_b:
+    internal: true
+  integration:
+volumes:
+  db_a_data:
+  db_b_data:

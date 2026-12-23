@@ -14,3 +14,8 @@ __pycache__/
 /backups/
 /exports/
 /uploads/
+# Test output
+.coverage
+htmlcov/
+playwright-report/
+test-results/
