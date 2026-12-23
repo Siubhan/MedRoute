@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const state = {mis:"", user:null, selected:null, pending:false, catalog:null, lastRefresh:false, refRequest:0, apptRequest:0, doctorRequest:0};
+const state = {mis:"", user:null, selected:null, pending:false, catalog:null, lastRefresh:false, refRequest:0, apptRequest:0, doctorRequest:0, searchDraft:null};
 const statuses = {
   DRAFT:"Черновик", AWAITING_BOOKING:"Ожидает записи", BOOKING_PENDING:"Сверка с партнёром",
   SCHEDULED:"Записан", BOOKED:"Записан", CONSULTED:"Приём состоялся", CLOSED:"Закрыто",
@@ -15,7 +15,18 @@ const errors = {
   SLOT_NOT_EXPOSED:"Слот закрыт для вашей МО", SLOT_UNAVAILABLE:"Нет свободных мест",
   SLOT_IN_PAST:"Время приёма уже прошло", PATIENT_NOT_RESOLVED:"Пациент не сопоставлен",
   APPOINTMENT_ALREADY_BOOKED:"У направления уже есть запись", INVALID_APPOINTMENT_STATE:"Запись нельзя отменить",
-  INVALID_REQUEST:"Проверьте заполненные данные"
+  INVALID_REQUEST:"Проверьте заполненные данные",
+  IDEMPOTENCY_CONFLICT:"Команда требует сверки", TEMPORARILY_UNAVAILABLE:"МИС партнёра временно недоступна"
+};
+const nextActions={
+  AGREEMENT_NOT_ACTIVE:"Выберите другую МО или попросите администратора проверить соглашение.",
+  SERVICE_NOT_ALLOWED:"Попросите администратора сверить разрешение и соответствие услуг.",
+  SLOT_NOT_EXPOSED:"Обновите расписание и выберите доступный слот.",
+  SLOT_UNAVAILABLE:"Место уже занято. Повторите поиск расписания.",
+  SLOT_IN_PAST:"Обновите период поиска и выберите будущее время.",
+  PATIENT_NOT_RESOLVED:"Обратитесь к администратору интеграции для проверки сопоставления пациента. Направление остаётся активным.",
+  APPOINTMENT_ALREADY_BOOKED:"Обновите состояние направления перед новой попыткой.",
+  INVALID_APPOINTMENT_STATE:"Обновите состояние записи. Отмена состоявшегося приёма недоступна."
 };
 const roleNames={DOCTOR:"Направляющий врач", RECEIVER:"Принимающий врач",
  SCHEDULER:"Расписание", ADMIN:"Администратор", AUDITOR:"Аудитор"};
@@ -79,7 +90,7 @@ async function api(path,method="GET",body=null){
 }
 function root(...children){$("root").replaceChildren(...children);}
 function login(){
-  ++state.doctorRequest;++state.refRequest;state.user=null;state.selected=null;state.pending=false;$("account").replaceChildren();
+  ++state.doctorRequest;++state.refRequest;state.user=null;state.selected=null;state.pending=false;state.searchDraft=null;$("account").replaceChildren();
   const user=inp({autocomplete:"username",required:true,id:"login"}),pass=inp({type:"password",autocomplete:"current-password",required:true,id:"password"});
   const hint=state.mis==="A"?"Например, a-doctor":"Например, b-receiver или b-scheduler";
   root(h("section",{class:"card login stack"},h("h1",{},"Вход в МИС "+state.mis),
@@ -171,48 +182,127 @@ async function showReferral(id){
   const out=$("ref-detail");if(!out)return;
   out.replaceChildren(h("div",{class:"row"},h("h2",{},"Направление"),status(ref.status,referralStatuses)),
      h("h3",{},ref.patient),h("div",{class:"subtle"},ref.service),h("p",{class:"textbody"},ref.reason));
-  if(ref.lastError)out.append(h("p",{class:"subtle"},"Последний отказ: "+(errors[ref.lastError]||"Запись не подтверждена")));
+  if(ref.lastError)out.append(h("div",{class:"feedback error","role":"status"},
+    h("strong",{},"Последний отказ: "+(errors[ref.lastError]||"Операция не подтверждена")),
+    h("p",{},nextActions[ref.lastError]||"Обновите состояние направления перед повторной попыткой.")));
   if(ref.appointments.length){
     out.append(h("h3",{},"Записи по направлению"));
     for(const a of ref.appointments)out.append(line(h("div",{},h("strong",{},dateLabel(a.startsAt)),h("div",{class:"subtle"},a.providerOrgCode+" · до "+dateLabel(a.endsAt))),status(a.status)));
   }
   else out.append(h("p",{class:"subtle"},"По этому направлению ещё нет записей."));
-  if(ref.pending)out.append(h("p",{class:"subtle"},"Команда сохранена. Ожидается подтверждение от МИС партнёра."),btn("Сверить состояние",async()=>{await api("/local/referrals/"+id+"/reconcile","POST",{});await doctor(id);},"secondary"));
-  else if(["DRAFT","AWAITING_BOOKING"].includes(ref.status)){
+  if(ref.pending){
+    const waiting=ref.pendingAction==="CANCEL_BOOKING"?"отмены записи":ref.pendingAction==="CANCEL_REFERRAL"?"отмены направления":"записи";
+    out.append(h("div",{class:"feedback pending","role":"status"},h("strong",{},"Ожидается подтверждение "+waiting),
+      h("p",{},"Команда сохранена. Повторная команда не нужна: система сверяет результат с МИС партнёра.")),
+      btn("Сверить состояние",async()=>{await api("/local/referrals/"+id+"/reconcile","POST",{});await doctor(id);},"secondary"));
+  } else if(["DRAFT","AWAITING_BOOKING"].includes(ref.status)){
     const mapped=state.catalog.mappings.filter(m=>m.serviceId===ref.serviceId).map(m=>m.targetOrgCode);
     const partners=state.catalog.partners.filter(p=>mapped.includes(p.code));
-    const partner=select(partners.map(p=>[p.code,p.name]));
-    const begin=inp({type:"date",required:true,value:dateInput(new Date()).slice(0,10)});
-    const end=inp({type:"date",required:true,value:dateInput(new Date(Date.now()+7*86400000)).slice(0,10)});
-    const slots=h("div",{class:"stack"});
-    if(!partners.length)out.append(h("h3",{},"Партнёрское расписание"),
-      h("p",{class:"subtle"},"Нет сопоставленных услуг партнёров. Обратитесь к администратору интеграции."));
-    else out.append(h("h3",{},"Партнёрское расписание"),
-      form([field("МО-партнёр",partner),h("div",{class:"grid"},field("С",begin),field("До (не включая)",end))],async()=>{
+    const draft=state.searchDraft?.id===id?state.searchDraft:null;
+    const partner=select(partners.map(p=>[p.code,p.name]),draft&&partners.some(p=>p.code===draft.partner)?draft.partner:undefined);
+    const begin=inp({type:"date",required:true,value:draft?.from||dateInput(new Date()).slice(0,10)});
+    const end=inp({type:"date",required:true,value:draft?.to||dateInput(new Date(Date.now()+7*86400000)).slice(0,10)});
+    const slots=h("div",{class:"stack",id:"slot-results"});
+    const remember=()=>{state.searchDraft={id,partner:partner.value,from:begin.value,to:end.value};};
+    let generation=0,booking=false;
+    const current=token=>ticket===state.refRequest&&generation===token&&out.isConnected;
+    const clear=()=>{++generation;remember();slots.replaceChildren();};
+    for(const input of [partner,begin,end]){input.addEventListener("change",clear);input.addEventListener("input",clear);}
+    function disableSearch(value){
+      partner.disabled=begin.disabled=end.disabled=value;
+      const button=searchForm.querySelector('button[type="submit"]');
+      if(button)button.disabled=value;
+      for(const b of slots.querySelectorAll("button"))b.disabled=value;
+    }
+    function unknownBooking(){
+      if(state.selected!==id)return;
+      if(!out.isConnected){notice("Не удалось обновить направление. Проверьте его состояние.",true);return;}
+      slots.replaceChildren(h("div",{class:"feedback pending","role":"alert"},
+        h("strong",{},"Не удалось получить подтверждение"),
+        h("p",{},"Не отправляйте новую запись, пока не проверено состояние направления.")),
+        btn("Проверить состояние",async()=>{await doctor(id);},"secondary"));
+    }
+    async function reserve(s,captured,token){
+      if(booking||!current(token))return;
+      booking=true;remember();disableSearch(true);
+      try{
+        await api("/local/referrals/"+id+"/book","POST",{targetOrgCode:captured,slotId:s.slotId,
+          serviceId:s.serviceId,agreementId:s.agreementIds[0]});
+      }catch(error){
+        // Ответ мог потеряться после принятия команды. Сначала перечитываем сохранённое состояние.
+        if(ticket!==state.refRequest)return;
+        try{
+          const actual=await api("/local/referrals/"+id);
+          await doctor(id);
+          if(!actual.pending&&actual.status!=="SCHEDULED")notice(error.message,true);
+        }catch{unknownBooking();}
+        return;
+      }
+      if(ticket!==state.refRequest)return;
+      try{await doctor(id);}catch{unknownBooking();}
+    }
+    async function search(){
+      if(booking)return;
+      remember();
+      const captured=partner.value,from=begin.value,to=end.value;
+      const token=++generation;
+      const query=new URLSearchParams({targetOrgCode:captured,from:from+"T00:00:00+03:00",to:to+"T00:00:00+03:00",limit:"50"});
+      async function load(cursor){
+        if(!current(token)||booking)return;
+        const params=new URLSearchParams(query);
+        if(cursor)params.set("cursor",cursor);
         slots.replaceChildren(h("span",{class:"subtle"},"Загружаем расписание…"));
-        const query=new URLSearchParams({targetOrgCode:partner.value,from:begin.value+"T00:00:00+03:00",to:end.value+"T00:00:00+03:00",limit:"50"});
-        async function load(cursor){
-          if(cursor)query.set("cursor",cursor);
-          const data=await api("/local/referrals/"+id+"/slots?"+query);
+        try{
+          const data=await api("/local/referrals/"+id+"/slots?"+params);
+          if(!current(token)||booking)return;
           slots.replaceChildren();
           for(const s of data.items){
-            const row=line(h("div",{},h("strong",{},dateLabel(s.startsAt)),h("div",{class:"subtle"},"Мест: "+s.freePlaces+" · "+partner.value)),
-            btn("Записать",async()=>{await api("/local/referrals/"+id+"/book","POST",{targetOrgCode:partner.value,slotId:s.slotId,serviceId:s.serviceId,agreementId:s.agreementIds[0]});await doctor(id);}));
+            const row=line(h("div",{},h("strong",{},dateLabel(s.startsAt)),
+              h("div",{class:"subtle"},"Мест: "+s.freePlaces+" · "+captured)),
+              btn("Записать",()=>reserve(s,captured,token)));
             row.dataset.slotId=s.slotId;slots.append(row);
           }
-          if(!data.items.length)slots.append(h("p",{class:"subtle"},"Свободного времени нет."));
+          if(!data.items.length)slots.append(h("p",{class:"subtle"},"Свободного времени нет. Измените период или МО."));
           if(data.nextCursor)slots.append(btn("Следующая страница",()=>load(data.nextCursor),"secondary"));
+        }catch(error){
+          if(!current(token))return;
+          slots.replaceChildren(h("div",{class:"feedback error","role":"alert"},
+            h("strong",{},"Не удалось загрузить расписание"),h("p",{},error.message)),
+            btn("Повторить поиск",search,"secondary"));
         }
-        try{await load();}catch(e){slots.replaceChildren();throw e;}
-      },"Найти свободные слоты"),slots);
+      }
+      await load();
+    }
+    const searchForm=form([field("МО-партнёр",partner),h("div",{class:"grid"},field("С",begin),field("До (не включая)",end))],search,"Найти свободные слоты");
+    if(!partners.length)out.append(h("h3",{},"Партнёрское расписание"),
+      h("p",{class:"subtle"},"Нет сопоставленных услуг партнёров. Обратитесь к администратору интеграции."));
+    else out.append(h("h3",{},"Партнёрское расписание"),searchForm,slots);
   }
   if(!ref.pending&&["DRAFT","AWAITING_BOOKING","SCHEDULED"].includes(ref.status)){
+    let cancellationBusy=false;
     function cancellation(intent,title,description){
       const reason=inp({required:true,maxlength:1000,placeholder:"Причина"});
       return h("details",{},h("summary",{},title),h("p",{class:"subtle"},description),
         form([field("Причина",reason)],async()=>{
-          await api("/local/referrals/"+id+"/cancel","POST",{intent,reason:reason.value});
-          await doctor(id);
+          if(cancellationBusy)return;
+          cancellationBusy=true;
+          for(const control of out.querySelectorAll("form button, form input, form select"))control.disabled=true;
+          try{
+            await api("/local/referrals/"+id+"/cancel","POST",{intent,reason:reason.value});
+            await doctor(id);
+          }catch(error){
+            if(!out.isConnected||state.selected!==id)return;
+            try{
+              const actual=await api("/local/referrals/"+id);
+              await doctor(id);
+              if(!actual.pending&&!["AWAITING_BOOKING","CANCELLED"].includes(actual.status))notice(error.message,true);
+            }catch{
+              if(!out.isConnected||state.selected!==id)return;
+              out.replaceChildren(h("div",{class:"feedback pending","role":"alert"},h("strong",{},"Результат отмены неизвестен"),
+                h("p",{},"Проверьте состояние направления до повторной команды.")),
+                btn("Проверить состояние",async()=>{await doctor(id);},"secondary"));
+            }
+          }
         },title));
     }
     if(ref.status==="SCHEDULED")out.append(cancellation("CANCEL_BOOKING","Отменить запись",

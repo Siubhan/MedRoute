@@ -54,6 +54,27 @@ class SelectSlotInput(BaseModel):
     serviceId:UUID
     agreementId:UUID
 
+class PartnerSlot(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    slotId:UUID
+    serviceId:UUID
+    serviceCode:str=Field(min_length=1,max_length=100)
+    practitionerRef:str=Field(min_length=1,max_length=128)
+    startsAt:WireDateTime
+    endsAt:WireDateTime
+    freePlaces:int=Field(strict=True,ge=1)
+    agreementIds:list[UUID]=Field(min_length=1)
+    @model_validator(mode="after")
+    def consistent(self):
+        if self.startsAt>=self.endsAt or len(set(self.agreementIds))!=len(self.agreementIds):
+            raise ValueError("Invalid partner slot")
+        return self
+
+class PartnerSlots(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    items:list[PartnerSlot]=Field(max_length=100)
+    nextCursor:str|None=Field(default=None,min_length=1,max_length=512)
+
 def get_referral(db,actor,referral_id,lock=False):
     stmt=select(Referral).where(Referral.id==referral_id)
     if lock:stmt=stmt.with_for_update()
@@ -93,6 +114,16 @@ def partner_mapping(db,ref,code,lock=False):
         raise HTTPException(404,"Услуга МИС партнёра не сопоставлена")
     return org,mapping
 
+def check_previous_service(db,ref_id,target_id,service_id):
+    # Повторный приём у той же МО по существующему входящему направлению
+    # должен относиться к той же услуге получателя. История не переписывается.
+    if service_id is not None and db.scalar(select(RemoteAppointment.id)
+            .where(RemoteAppointment.referral_id==ref_id,RemoteAppointment.receiver_org_id==target_id,
+                   RemoteAppointment.external_service_id!=service_id).limit(1)) is not None:
+        raise HTTPException(409,"Услуга партнёра изменилась после предыдущей записи. "
+                            "Обратитесь к администратору для сверки соответствия "
+                            "или выберите другого партнёра.")
+
 def referral_view(db,ref):
     rows=db.scalars(select(RemoteAppointment).where(RemoteAppointment.referral_id==ref.id)
                     .order_by(RemoteAppointment.starts_at.desc(),RemoteAppointment.id)).all()
@@ -107,7 +138,8 @@ def referral_view(db,ref):
     return {"id":str(ref.id),"status":ref.status,"revision":ref.revision,
             "patient":db.get(Patient,ref.patient_id).display_name,"service":db.get(Service,ref.service_id).name,
             "serviceId":str(ref.service_id),
-            "reason":ref.reason,"pending":pending is not None,"appointments":appointments,
+            "reason":ref.reason,"pending":pending is not None,"pendingAction":pending.intent if pending else None,
+            "appointments":appointments,
             "lastError":(last.outcome or {}).get("problem",{}).get("code") if last and last.status=="REJECTED" else None}
 
 def lookup_slots(app,actor,ref_id,target_code,start,end,limit,cursor=None):
@@ -119,26 +151,35 @@ def lookup_slots(app,actor,ref_id,target_code,start,end,limit,cursor=None):
             raise HTTPException(409,"Нельзя начать новую запись")
         target,mapping=partner_mapping(db,ref,target_code)
         target_id=target.id;service_id=ref.service_id;code=mapping.external_code
+        check_previous_service(db,ref.id,target_id,mapping.external_service_id)
         doctor_ref=db.get(Practitioner,ref.author_id).reference
     query={"serviceCode":code,"from":start.isoformat(),"to":end.isoformat(),"limit":limit}
     if cursor:query["cursor"]=cursor
     try:
         reply=call_peer(app,"GET",actor.org_code,target_code,"/slots",params=query,actor_ref=doctor_ref)
-        if reply.status_code!=200:
-            if reply.status_code==403:raise HTTPException(403,"Запись по этой услуге недоступна")
-            raise PeerUnavailable()
+    except PeerUnavailable:
+        raise HTTPException(503,"МИС партнёра недоступна. Повторите поиск позже.") from None
+    if reply.status_code in (401,403):
+        raise HTTPException(403,"Партнёр не разрешает поиск этой услуги. Выберите другую МО или обратитесь к администратору.")
+    if reply.status_code==429:
+        raise HTTPException(429,"Партнёр ограничил частоту запросов. Повторите поиск позже.")
+    if reply.status_code!=200:
+        raise HTTPException(503,"МИС партнёра временно недоступна. Повторите поиск позже.")
+    try:
         payload=reply.json()
-        if not isinstance(payload,dict) or not isinstance(payload.get("items"),list):
+        page=PartnerSlots.model_validate(payload)
+        ids={item.serviceId for item in page.items}
+        if (len(page.items)>limit or len(ids)>1 or len({item.slotId for item in page.items})!=len(page.items)
+            or any(item.serviceCode!=code or not start<=item.startsAt<end for item in page.items)
+            or ("nextCursor" in payload and page.nextCursor is None)):
             raise ValueError
-        ids=set()
-        for item in payload["items"]:
-            if item.get("serviceCode")!=code:raise ValueError
-            ids.add(UUID(item["serviceId"]))
-        if len(ids)>1:raise ValueError
-    except (PeerUnavailable,ValueError,TypeError,KeyError):
-        raise HTTPException(503,"МИС партнёра не вернула корректное расписание") from None
+    except (ValueError,TypeError,KeyError):
+        raise HTTPException(503,"МИС партнёра вернула некорректное расписание. Повторите поиск позже.") from None
     # Не сохранять результат старого поиска, если администратор изменил соответствие.
     with app.state.sessions.begin() as db:
+        current_ref=get_referral(db,actor,ref_id,lock=True)
+        if current_ref.status not in {"DRAFT","AWAITING_BOOKING"} or pending_command(db,ref_id):
+            raise HTTPException(409,"Состояние направления изменилось. Обновите его.")
         cur=db.scalar(select(ServiceMapping).where(ServiceMapping.sender_service_id==service_id,
                       ServiceMapping.target_org_id==target_id).with_for_update())
         if cur is None or cur.external_code!=code:
@@ -147,6 +188,7 @@ def lookup_slots(app,actor,ref_id,target_code,start,end,limit,cursor=None):
             actual=ids.pop()
             if cur.external_service_id is not None and actual!=cur.external_service_id:
                 raise HTTPException(409,"Требуется сверка справочника услуг")
+            check_previous_service(db,ref_id,target_id,actual)
             cur.external_service_id=actual
     return payload
 
@@ -155,6 +197,7 @@ def prepare_booking(db,actor,ref_id,selection):
     if ref.status not in {"DRAFT","AWAITING_BOOKING"} or pending_command(db,ref.id) or active_projection(db,ref.id):
         raise HTTPException(409,"Нельзя начать новую запись")
     target,mapping=partner_mapping(db,ref,selection.targetOrgCode,lock=True)
+    check_previous_service(db,ref.id,target.id,selection.serviceId)
     if not mapping.external_service_id or mapping.external_service_id!=selection.serviceId:
         raise HTTPException(409,"Выберите слот для указанной услуги из расписания")
     patient=db.get(Patient,ref.patient_id)

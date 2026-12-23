@@ -1,7 +1,7 @@
 """Полный пользовательский сценарий в браузере на двух реальных МИС."""
 import os
 from contextlib import ExitStack
-from datetime import timedelta
+from datetime import date,timedelta
 from pathlib import Path
 import time
 
@@ -30,7 +30,7 @@ def test_browser_full_workflow(demo_databases,demo_credentials):
     with ExitStack() as stack:
         b=stack.enter_context(server("B",demo_databases["B"][0].database_url,pb,pa,tokens))
         a=stack.enter_context(server("A",demo_databases["A"][0].database_url,pa,pb,tokens))
-        starts=utcnow()+timedelta(seconds=16)
+        starts=utcnow()+timedelta(seconds=24)
         slot=new_slot(demo_databases["B"][2],starts_at=starts,ends_at=starts+timedelta(minutes=30))
         with sync_playwright() as pw:
             options={"headless":True}
@@ -50,9 +50,35 @@ def test_browser_full_workflow(demo_databases,demo_credentials):
             doctor.get_by_label("Обоснование",exact=True).fill("Синтетический браузерный сценарий")
             doctor.get_by_role("button",name="Создать направление",exact=True).click()
             doctor.get_by_text("Синтетический браузерный сценарий",exact=True).wait_for()
+            # Сбой выдачи не уничтожает направление или параметры поиска.
+            pattern="**/local/referrals/*/slots?*"
+            def unavailable(route):
+                route.fulfill(status=503,json={"detail":"МИС партнёра недоступна. Повторите поиск позже."})
+            doctor.route(pattern,unavailable)
             doctor.get_by_role("button",name="Найти свободные слоты",exact=True).click()
-            doctor.locator(f'[data-slot-id="{slot}"]').get_by_role("button",name="Записать",exact=True).click()
+            doctor.locator("#slot-results").get_by_role("alert").wait_for()
+            doctor.unroute(pattern,unavailable)
+            doctor.get_by_role("button",name="Повторить поиск",exact=True).click()
+            target=doctor.locator(f'[data-slot-id="{slot}"]')
+            target.wait_for()
+            # Изменив период, врач не может отправить старый выбор.
+            until=doctor.get_by_label("До (не включая)",exact=True)
+            original_until=until.input_value()
+            until.fill((date.fromisoformat(original_until)+timedelta(days=1)).isoformat())
+            target.wait_for(state="detached")
+            until.fill(original_until)
+            doctor.get_by_role("button",name="Найти свободные слоты",exact=True).click()
+            booking_replies=[]
+            book_pattern="**/local/referrals/*/book"
+            def lose_book_reply(route):
+                result=route.fetch()
+                booking_replies.append(result.status)
+                route.abort()
+            doctor.route(book_pattern,lose_book_reply)
+            target.get_by_role("button",name="Записать",exact=True).click()
             doctor.locator("#ref-detail").get_by_text("Записан",exact=True).first.wait_for(timeout=15000)
+            doctor.unroute(book_pattern,lose_book_reply)
+            assert booking_replies==[200]
             ref=next(r for r in doctor.request.get(str(a.base_url).rstrip("/")+"/local/referrals").json()["items"]
                      if r["reason"]=="Синтетический браузерный сценарий")
             aid=ref["appointments"][0]["appointmentId"]
