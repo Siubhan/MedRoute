@@ -469,7 +469,7 @@ paths:
         '503': *id006
         '404': *id009
     servers:
-    - *id011
+    - *id001
   /v1/organizations/{orgCode}/appointments/{appointmentId}/conclusions/{version}:
     parameters:
     - $ref: '#/components/parameters/OrgCode'
@@ -513,7 +513,13 @@ paths:
     - *id001
   /v1/organizations/{orgCode}/events:
     parameters:
-    - $ref: '#/components/parameters/OrgCode'
+    - name: orgCode
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/OrganizationCode'
+      description: МО отправителя направления внутри вызываемой МИС.
+      example: MO-A
     - $ref: '#/components/parameters/CorrelationId'
     post:
       operationId: receiveEvent
