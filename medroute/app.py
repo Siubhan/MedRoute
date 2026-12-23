@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from . import __version__
 from .auth import IntegrationAccessError, router as auth_router
 from .api_common import ApiError, correlation, problem_response
 from .integration import router as integration_router
@@ -38,7 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.to_thread(thread.join,10)
             engine.dispose()
 
-    app = FastAPI(title=f"MedRoute · МИС {settings.mis}", docs_url=None,
+    app = FastAPI(title=f"MedRoute · МИС {settings.mis}", version=__version__, docs_url=None,
                   redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = engine

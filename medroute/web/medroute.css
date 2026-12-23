@@ -90,3 +90,9 @@ footer { text-align: center; color: var(--muted); font-size: 11px; padding: 13px
 .filter-row .button { padding: 5px 8px; min-height: 32px; }
 .status.DRAFT { background: #fbf1db; color: var(--warn); }
 @media (max-width: 700px) { .appointment-row { grid-template-columns: 1fr; gap: 6px; } .appointment-row .button { justify-self: start; } }
+
+.feedback { padding: 9px 11px; border-radius: 6px; font-size: 13px; overflow-wrap: anywhere; }
+.feedback strong { display: block; font-size: 13px; }
+.feedback p { margin-top: 3px; }
+.feedback.error { background: #f9eae8; color: var(--danger); }
+.feedback.pending { background: #fbf1db; color: var(--warn); }

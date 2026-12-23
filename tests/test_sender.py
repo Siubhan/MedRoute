@@ -243,3 +243,76 @@ def test_catalog_mapping_lifecycle_and_scope(two_mis,demo_credentials):
             row=db.get(ServiceMapping,(local_id,seed_id("A","org-B")))
             if row is not None:db.delete(row)
             db.get(Service,local_id).active=False
+
+
+def test_schedule_errors_preserve_referral_and_validate_response(two_mis,monkeypatch):
+    from medroute import sender
+    from medroute.peer import PeerUnavailable
+    a,b,sa,sb,csrf,mode,calls,_=two_mis
+    ref=create(a,csrf);slot=new_slot(sb)
+    now=utcnow()
+    params={"targetOrgCode":"MO-B","from":now.isoformat(),
+            "to":(now+timedelta(days=5)).isoformat()}
+    url=f"/local/referrals/{ref}/slots"
+    original=sender.call_peer
+    def unavailable(*args,**kwargs):raise PeerUnavailable()
+    monkeypatch.setattr(sender,"call_peer",unavailable)
+    r=a.get(url,params=params)
+    assert r.status_code==503 and "недоступна" in r.json()["detail"]
+    assert a.get(f"/local/referrals/{ref}").json()["status"]=="DRAFT"
+    monkeypatch.setattr(sender,"call_peer",lambda *args,**kwargs:httpx.Response(200,json={"items":[
+        {"serviceId":str(seed_id("B","service-B")),"serviceCode":"CONSULT-01"}]}))
+    r=a.get(url,params=params)
+    assert r.status_code==503 and "некорректное расписание" in r.json()["detail"]
+    monkeypatch.setattr(sender,"call_peer",original)
+    sel=selection(a,ref,slot)
+    assert sel["slotId"]==str(slot)
+    with sa() as db:
+        assert db.scalar(select(func.count()).select_from(OutboundCommand).where(OutboundCommand.referral_id==UUID(ref)))==0
+
+
+def test_remapping_after_cancellation_preserves_service_identity(two_mis):
+    from medroute.models import Service,ServiceMapping,AgreementService,RemoteAppointment
+    a,b,sa,sb,csrf,mode,calls,_=two_mis
+    ref=create(a,csrf);slot=new_slot(sb)
+    sel=selection(a,ref,slot)
+    booked=a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel)
+    assert booked.status_code==200 and booked.json()["status"]=="SCHEDULED",booked.text
+    aid=booked.json()["appointments"][0]["appointmentId"]
+    assert a.post(f"/local/referrals/{ref}/cancel",headers=csrf,json={"intent":"CANCEL_BOOKING","reason":"Перенос"}).json()["status"]=="AWAITING_BOOKING"
+    aid2=uuid4()
+    code="ALT-"+str(aid2)
+    with sb.begin() as db:
+        db.add(Service(id=aid2,organization_id=seed_id("B","org-B"),code=code,name="Другая услуга",active=True))
+        db.flush()
+        db.add(AgreementService(agreement_id=seed_id("B","agreement-A"),service_id=aid2,receiver_org_id=seed_id("B","org-B")))
+    other_slot=new_slot(sb,service_id=aid2)
+    with sa.begin() as db:
+        m=db.get(ServiceMapping,(seed_id("A","service-A"),seed_id("A","org-B")))
+        old=(m.external_code,m.external_service_id)
+        m.external_code=code;m.external_service_id=aid2
+    try:
+        now=utcnow()
+        rejected=a.get(f"/local/referrals/{ref}/slots",params={"targetOrgCode":"MO-B","from":now.isoformat(),
+                     "to":(now+timedelta(days=5)).isoformat()})
+        assert rejected.status_code==409 and "Услуга партнёра изменилась" in rejected.json()["detail"]
+        direct=a.post(f"/local/referrals/{ref}/book",headers=csrf,json={**sel,"slotId":str(other_slot),"serviceId":str(aid2)})
+        assert direct.status_code==409 and "Услуга партнёра изменилась" in direct.json()["detail"]
+        state=a.get(f"/local/referrals/{ref}").json()
+        assert state["status"]=="AWAITING_BOOKING" and state["appointments"][0]["appointmentId"]==aid
+        assert state["appointments"][0]["status"]=="CANCELLED"
+        # Новый независимый referral вправе пользоваться новым соответствием.
+        another=create(a,csrf);new_sel=selection(a,another,other_slot)
+        new=a.post(f"/local/referrals/{another}/book",headers=csrf,json=new_sel)
+        assert new.status_code==200 and new.json()["status"]=="SCHEDULED",new.text
+        assert a.post(f"/local/referrals/{another}/cancel",headers=csrf,json={"intent":"CANCEL_BOOKING","reason":"Тест"}).status_code==200
+    finally:
+        with sa.begin() as db:
+            m=db.get(ServiceMapping,(seed_id("A","service-A"),seed_id("A","org-B")))
+            m.external_code,m.external_service_id=old
+        with sb.begin() as db:
+            db.get(Service,aid2).active=False
+    restored=selection(a,ref,new_slot(sb))
+    again=a.post(f"/local/referrals/{ref}/book",headers=csrf,json=restored)
+    assert again.status_code==200 and again.json()["status"]=="SCHEDULED",again.text
+    assert {x["status"] for x in again.json()["appointments"]}=={"BOOKED","CANCELLED"}
