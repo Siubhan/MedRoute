@@ -5,19 +5,39 @@ from fastapi import APIRouter, Header, Query, Request
 from sqlalchemy.exc import OperationalError
 
 from .api_common import ApiError, correlation, response_json, problem_response
-from .auth import authorize_integration
+from .auth import authorize_integration, utcnow
 from .booking import (BookingInput, appointment_snapshot, claim_command, command_state,
-                      execute_command, list_slots, scoped_appointment)
-from .models import CommandInbox, OutboxEvent
+                      execute_command, list_slots, scoped_appointment, valid_agreement_expr)
+from .models import CommandInbox, OutboxEvent, Service, AgreementService, PartnerAgreement
 from .lifecycle import CancellationInput, conclusion_document
 from .events import UpdateEvent, ingest_event, process_event
 from .wire import parse_datetime
-from sqlalchemy import select
+from sqlalchemy import select, exists
 
 router=APIRouter(prefix="/v1/organizations/{orgCode}")
 
 def context(db,request,org):
     return authorize_integration(db,request.headers.get("authorization"),org)
+
+@router.get("/services")
+def partner_services(orgCode:str,request:Request,
+                     serviceCode:str|None=Query(default=None,min_length=1,max_length=100),
+                     offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=100),
+                     actor:str=Header(alias="X-Actor-Ref",min_length=1,max_length=128)):
+    with request.app.state.sessions() as db:
+        ctx=context(db,request,orgCode)
+        allowed=exists(select(AgreementService.service_id)
+            .join(PartnerAgreement,PartnerAgreement.id==AgreementService.agreement_id)
+            .where(AgreementService.service_id==Service.id,
+                   PartnerAgreement.sender_org_id==ctx.source_org_id,
+                   PartnerAgreement.receiver_org_id==ctx.target_org_id,
+                   valid_agreement_expr(utcnow())))
+        stmt=select(Service).where(Service.organization_id==ctx.target_org_id,Service.active.is_(True),allowed)
+        if serviceCode is not None:
+            stmt=stmt.where(Service.code==serviceCode)
+        rows=db.scalars(stmt.order_by(Service.code,Service.id).offset(offset).limit(limit+1)).all()
+        return response_json({"items":[{"serviceId":str(s.id),"code":s.code,"name":s.name} for s in rows[:limit]],
+                              "nextOffset":offset+limit if len(rows)>limit else None})
 
 @router.get("/slots")
 def slots(orgCode:str, request:Request, serviceCode:str=Query(min_length=1,max_length=100),

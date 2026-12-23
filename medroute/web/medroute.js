@@ -179,11 +179,15 @@ async function showReferral(id){
   else out.append(h("p",{class:"subtle"},"По этому направлению ещё нет записей."));
   if(ref.pending)out.append(h("p",{class:"subtle"},"Команда сохранена. Ожидается подтверждение от МИС партнёра."),btn("Сверить состояние",async()=>{await api("/local/referrals/"+id+"/reconcile","POST",{});await doctor(id);},"secondary"));
   else if(["DRAFT","AWAITING_BOOKING"].includes(ref.status)){
-    const partner=select(state.catalog.partners.map(p=>[p.code,p.name]));
+    const mapped=state.catalog.mappings.filter(m=>m.serviceId===ref.serviceId).map(m=>m.targetOrgCode);
+    const partners=state.catalog.partners.filter(p=>mapped.includes(p.code));
+    const partner=select(partners.map(p=>[p.code,p.name]));
     const begin=inp({type:"date",required:true,value:dateInput(new Date()).slice(0,10)});
     const end=inp({type:"date",required:true,value:dateInput(new Date(Date.now()+7*86400000)).slice(0,10)});
     const slots=h("div",{class:"stack"});
-    out.append(h("h3",{},"Партнёрское расписание"),
+    if(!partners.length)out.append(h("h3",{},"Партнёрское расписание"),
+      h("p",{class:"subtle"},"Нет сопоставленных услуг партнёров. Обратитесь к администратору интеграции."));
+    else out.append(h("h3",{},"Партнёрское расписание"),
       form([field("МО-партнёр",partner),h("div",{class:"grid"},field("С",begin),field("До (не включая)",end))],async()=>{
         slots.replaceChildren(h("span",{class:"subtle"},"Загружаем расписание…"));
         const query=new URLSearchParams({targetOrgCode:partner.value,from:begin.value+"T00:00:00+03:00",to:end.value+"T00:00:00+03:00",limit:"50"});
@@ -274,13 +278,77 @@ function agreementForm(data,current){
     await admin();
   },current?"Сохранить":"Создать соглашение");
 }
+function adminTabs(active){
+  return h("nav",{class:"actions","aria-label":"Настройки интеграции"},
+    btn("Договорённости",admin,active==="agreements"?"":"secondary"),
+    btn("Сопоставление услуг",()=>serviceMappings(),active==="mappings"?"":"secondary"));
+}
+async function serviceMappings(current=null){
+  const data=await api("/local/admin/service-mappings");
+  const source=select(data.services.map(s=>[s.id,s.code+" · "+s.name]),current?.serviceId);
+  const partner=select(data.partners.map(p=>[p.code,p.name]),current?.targetOrgCode);
+  const target=select([["","Сначала загрузите справочник"]]);target.required=true;target.disabled=true;
+  const save=btn("Сохранить соответствие",null,"","submit");save.disabled=true;
+  const help=h("p",{class:"subtle"},"Выберите МО и загрузите её действующий перечень доступных услуг.");
+  let options=[],loadedPartner=null;
+  function reset(){
+    options=[];loadedPartner=null;target.replaceChildren(h("option",{value:""},"Сначала загрузите справочник"));
+    target.disabled=true;save.disabled=true;pagerArea.replaceChildren();
+    help.textContent="Выберите МО и загрузите её действующий перечень доступных услуг.";
+  }
+  const pagerArea=h("div",{class:"actions"});
+  async function load(offset=0){
+    const code=partner.value;target.disabled=true;save.disabled=true;
+    help.textContent="Загружаем справочник…";
+    try{
+      const page=await api("/local/admin/partner-services?"+new URLSearchParams({targetOrgCode:code,offset,limit:50}));
+      if(partner.value!==code)return;
+      options=page.items;loadedPartner=code;
+      target.replaceChildren(h("option",{value:""},"Выберите услугу"),
+        ...options.map(s=>h("option",{value:s.serviceId},s.code+" · "+s.name)));
+      if(current?.targetOrgCode===code&&options.some(s=>s.serviceId===current.externalServiceId))target.value=current.externalServiceId;
+      target.disabled=!options.length;save.disabled=!options.length||!target.value||!source.value;
+      help.textContent=options.length?"Доступны только услуги по действующим соглашениям.":"Нет доступных услуг по действующим соглашениям.";
+      pagerArea.replaceChildren(pager(offset,page.nextOffset,load));
+    }catch(error){reset();throw error;}
+  }
+  partner.addEventListener("change",reset);
+  const validate=()=>{save.disabled=target.disabled||!target.value||!source.value||loadedPartner!==partner.value;};
+  source.addEventListener("change",validate);target.addEventListener("change",validate);
+  const editor=h("form",{class:"stack",onsubmit:guarded(async()=>{
+    const chosen=options.find(s=>s.serviceId===target.value);
+    if(!chosen||loadedPartner!==partner.value||!source.value)throw Error("Сначала выберите услугу из справочника");
+    const existing=data.items.find(m=>m.serviceId===source.value&&m.targetOrgCode===partner.value);
+    if(existing&&existing.externalServiceId!==chosen.serviceId&&!window.confirm("Заменить текущее соответствие? Уже созданные записи сохранятся."))return;
+    await api("/local/admin/service-mappings","PUT",{serviceId:source.value,targetOrgCode:partner.value,
+      externalCode:chosen.code,externalServiceId:chosen.serviceId});
+    await serviceMappings();notice("Соответствие сохранено.");
+  })},field("Услуга своей МО",source),field("МО-партнёр",partner),
+    btn("Загрузить справочник",()=>load(0),"secondary"),help,field("Услуга партнёра",target),pagerArea,
+    h("div",{class:"actions"},save));
+  const records=card(h("h2",{},"Сохранённые соответствия"),
+    h("p",{class:"subtle"},"Соответствие определяет, какую услугу искать у партнёра. Оно не заменяет договорённость и не меняет существующие записи."));
+  for(const m of data.items)records.append(line(h("div",{class:"stack compact"},
+      h("strong",{},m.code+" · "+m.service),h("span",{class:"subtle"},m.targetOrgName+" → "+m.externalCode),
+      h("span",{class:"subtle"},!m.active?"Локальная услуга неактивна":m.externalServiceId?"Идентификатор сопоставлен":"Требуется сверка")),
+    h("div",{class:"actions"},m.active?btn("Изменить",()=>serviceMappings(m),"secondary"):null,
+      btn("Отключить",async()=>{
+        if(!window.confirm("Отключить соответствие? Новая запись по нему станет недоступна, существующие записи сохранятся."))return;
+        await api("/local/admin/service-mappings/"+m.serviceId+"/"+encodeURIComponent(m.targetOrgCode),"DELETE");
+        await serviceMappings();notice("Соответствие отключено.");
+      },"danger"))));
+  if(!data.items.length)records.append(h("p",{class:"subtle"},"Соответствий пока нет."));
+  root(heading("Сопоставление услуг",btn("Обновить",()=>serviceMappings(),"secondary")),adminTabs("mappings"),
+    h("div",{class:"split workspace-tabs"},card(h("h2",{},current?"Изменить соответствие":"Новое соответствие"),editor),records));
+  if(current)await load(0);
+}
 async function admin(){
   const data=await api("/local/admin/agreements");
   const content=card(h("h2",{},"Разрешения на партнёрскую запись"),
      h("details",{},h("summary",{},"Новое соглашение"),agreementForm(data,null)));
   for(const a of data.items)content.append(h("details",{},h("summary",{},a.senderOrgCode+" → "+state.user.orgCode+" · "+statuses[a.status]),
     h("p",{class:"subtle"},dateLabel(a.validFrom)+" — "+(a.validUntil?dateLabel(a.validUntil):"бессрочно")),agreementForm(data,a)));
-  root(heading("Договорённости",btn("Обновить",admin,"secondary")),content);
+  root(heading("Договорённости",btn("Обновить",admin,"secondary")),adminTabs("agreements"),h("div",{class:"workspace-tabs"},content));
 }
 function slotForm(data,current){
   const access=select(Object.entries(partnerAccess),current?.partnerAccess||"NONE");

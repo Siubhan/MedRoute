@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: MedRoute — интеграция МИС–МИС
-  version: 1.0.0
+  version: 1.1.0
   description: REST-контракт партнёрской записи, сверки состояния и обмена событиями между МИС.
 servers:
 - &id001
@@ -106,6 +106,95 @@ paths:
         '429': &id005
           $ref: '#/components/responses/RateLimited'
         '503': &id006
+          $ref: '#/components/responses/Unavailable'
+    servers:
+    - *id001
+  /v1/organizations/{orgCode}/services:
+    parameters:
+    - $ref: '#/components/parameters/OrgCode'
+    - $ref: '#/components/parameters/CorrelationId'
+    get:
+      operationId: listPartnerServices
+      summary: Получить услуги по действующим соглашениям
+      tags:
+      - Расписание
+      description: Возвращает активные услуги целевой МО, разрешённые вызывающей МО, независимо от наличия свободных слотов. Пустая выдача не предоставляет права на запись.
+      parameters:
+      - $ref: '#/components/parameters/ActorRef'
+      - name: serviceCode
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 100
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      responses:
+        '200':
+          description: Перечень разрешённых услуг
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, nextOffset]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 100
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [serviceId, code, name]
+                      properties:
+                        serviceId:
+                          type: string
+                          format: uuid
+                        code:
+                          type: string
+                          minLength: 1
+                          maxLength: 100
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 200
+                  nextOffset:
+                    type: [integer, 'null']
+                    minimum: 0
+              example:
+                items:
+                - serviceId: 20000000-0000-4000-8000-000000000002
+                  code: CONSULT-01
+                  name: Консультация
+                nextOffset: null
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+                format: uuid
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
           $ref: '#/components/responses/Unavailable'
     servers:
     - *id001

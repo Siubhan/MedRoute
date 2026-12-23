@@ -1,15 +1,16 @@
 """Локальные настройки партнёрства, расписание и аудит."""
 from typing import Literal
 from uuid import UUID,uuid4
-from fastapi import APIRouter,Depends,HTTPException,Request
-from pydantic import AwareDatetime,BaseModel,ConfigDict,Field,model_validator
+from fastapi import APIRouter,Depends,HTTPException,Request,Query
+from pydantic import AwareDatetime,BaseModel,ConfigDict,Field,model_validator,ValidationError
 from sqlalchemy import delete,select
 
 from .auth import Actor,roles,require_owner,utcnow
 from .audit import record as audit_record
 from .booking import active_count
 from .models import (AgreementService,AuditEvent,Organization,PartnerAgreement,Practitioner,
-                     ScheduleSlot,Service,SlotPartner)
+                     ScheduleSlot,Service,SlotPartner,ServiceMapping)
+from .peer import call_peer,PeerUnavailable
 
 router=APIRouter(prefix="/local")
 
@@ -57,6 +58,114 @@ def validate_services(db,actor,ids):
     rows=db.scalars(select(Service.id).where(Service.organization_id==actor.org_id,
                          Service.id.in_(ids),Service.active.is_(True))).all()
     if set(rows)!=set(ids):raise HTTPException(400,"Выберите услуги своей МО")
+
+class PartnerService(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    serviceId:UUID
+    code:str=Field(min_length=1,max_length=100)
+    name:str=Field(min_length=1,max_length=200)
+
+class PartnerServicePage(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    items:list[PartnerService]=Field(max_length=100)
+    nextOffset:int|None=Field(ge=0)
+
+class MappingInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    serviceId:UUID
+    targetOrgCode:str=Field(min_length=1,max_length=100)
+    externalCode:str=Field(min_length=1,max_length=100)
+    externalServiceId:UUID
+
+def target_org(db,code):
+    org=db.scalar(select(Organization).where(Organization.external_code==code,Organization.is_local.is_(False)))
+    if org is None:raise HTTPException(404,"МО-партнёр не найдена")
+    return org
+
+def owned_service(db,actor,service_id,lock=False,active=True):
+    stmt=select(Service).where(Service.id==service_id,Service.organization_id==actor.org_id)
+    if active:stmt=stmt.where(Service.active.is_(True))
+    if lock:stmt=stmt.with_for_update()
+    service=db.scalar(stmt)
+    if service is None:raise HTTPException(404,"Услуга своей МО не найдена")
+    return service
+
+def partner_service_page(app,actor,target,offset=0,limit=50,code=None):
+    params={"offset":offset,"limit":limit}
+    if code is not None:params["serviceCode"]=code
+    try:
+        response=call_peer(app,"GET",actor.org_code,target,"/services",params=params,actor_ref=actor.login)
+        if response.status_code in (401,403):
+            raise HTTPException(403,"Нет доступа к справочнику МО-партнёра")
+        if response.status_code!=200:raise PeerUnavailable()
+        page=PartnerServicePage.model_validate(response.json())
+        if len(page.items)>limit or (page.nextOffset is not None and
+            (page.nextOffset!=offset+limit or len(page.items)!=limit)):
+            raise ValueError("Invalid page")
+        if len({s.serviceId for s in page.items})!=len(page.items) or len({s.code for s in page.items})!=len(page.items):
+            raise ValueError("Duplicate service")
+        if code is not None and any(s.code!=code for s in page.items):
+            raise ValueError("Mismatched service code")
+        return page
+    except (PeerUnavailable,ValidationError,ValueError,TypeError):
+        raise HTTPException(503,"МИС партнёра не вернула корректный справочник") from None
+
+@router.get("/admin/service-mappings")
+def service_mappings(request:Request,actor:Actor=Depends(roles("ADMIN"))):
+    with request.app.state.sessions() as db:
+        rows=db.execute(select(ServiceMapping,Service,Organization)
+                .select_from(ServiceMapping).join(Service,Service.id==ServiceMapping.sender_service_id)
+                .join(Organization,Organization.id==ServiceMapping.target_org_id)
+                .where(Service.organization_id==actor.org_id,Organization.is_local.is_(False))
+                .order_by(Service.name,Organization.name)).all()
+        return {"partners":remote_orgs(db),"services":local_services(db,actor.org_id),
+                "items":[{"serviceId":str(s.id),"service":s.name,"code":s.code,"active":s.active,
+                          "targetOrgCode":o.external_code,"targetOrgName":o.name,"externalCode":m.external_code,
+                          "externalServiceId":str(m.external_service_id) if m.external_service_id else None}
+                         for m,s,o in rows]}
+
+@router.get("/admin/partner-services")
+def admin_partner_services(request:Request,targetOrgCode:str=Query(min_length=1,max_length=100),
+                           offset:int=Query(default=0,ge=0),limit:int=Query(default=50,ge=1,le=100),
+                           actor:Actor=Depends(roles("ADMIN"))):
+    with request.app.state.sessions() as db:
+        target=target_org(db,targetOrgCode).external_code
+    return partner_service_page(request.app,actor,target,offset,limit).model_dump(mode="json")
+
+@router.put("/admin/service-mappings")
+def set_service_mapping(data:MappingInput,request:Request,actor:Actor=Depends(roles("ADMIN"))):
+    # Проверка владения до сетевого обращения. Транзакция записи не держит блокировки во время HTTP.
+    with request.app.state.sessions() as db:
+        owned_service(db,actor,data.serviceId)
+        target=target_org(db,data.targetOrgCode).external_code
+    result=partner_service_page(request.app,actor,target,limit=2,code=data.externalCode)
+    if len(result.items)!=1 or result.items[0].serviceId!=data.externalServiceId:
+        raise HTTPException(409,"Услуга партнёра изменилась или недоступна. Обновите справочник.")
+    with request.app.state.sessions.begin() as db:
+        service=owned_service(db,actor,data.serviceId,lock=True)
+        org=target_org(db,target)
+        row=db.get(ServiceMapping,(service.id,org.id),with_for_update=True)
+        if row is None:
+            row=ServiceMapping(sender_service_id=service.id,target_org_id=org.id)
+            db.add(row)
+        row.external_code=result.items[0].code
+        row.external_service_id=result.items[0].serviceId
+        audit_record(db,scope_org_id=actor.org_id,actor_org_id=actor.org_id,actor_ref=actor.login,
+                     action="SERVICE_MAPPING_SET",object_type="SERVICE_MAPPING",object_id=f"{service.id}/{org.id}")
+        return {"serviceId":str(service.id),"targetOrgCode":org.external_code,
+                "externalCode":row.external_code,"externalServiceId":str(row.external_service_id)}
+
+@router.delete("/admin/service-mappings/{service_id}/{target_code}")
+def remove_service_mapping(service_id:UUID,target_code:str,request:Request,actor:Actor=Depends(roles("ADMIN"))):
+    with request.app.state.sessions.begin() as db:
+        service=owned_service(db,actor,service_id,lock=True,active=False)
+        org=target_org(db,target_code)
+        row=db.get(ServiceMapping,(service.id,org.id),with_for_update=True)
+        if row is None:raise HTTPException(404,"Соответствие не найдено")
+        db.delete(row)
+        audit_record(db,scope_org_id=actor.org_id,actor_org_id=actor.org_id,actor_ref=actor.login,
+                     action="SERVICE_MAPPING_REMOVE",object_type="SERVICE_MAPPING",object_id=f"{service.id}/{org.id}")
+        return {"ok":True}
 
 def agreement_view(db,row):
     return {"id":str(row.id),"senderOrgCode":db.get(Organization,row.sender_org_id).external_code,

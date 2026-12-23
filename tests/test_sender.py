@@ -177,3 +177,69 @@ def test_outgoing_worklists_keep_referral_and_appointment_separate(two_mis):
     assert ref not in referrals("history") and aid not in appointments("all")
     assert a.post("/local/login",json={"login":"a-admin","password":password}).status_code==200
     assert a.get("/local/outgoing-appointments").status_code==403
+
+
+def test_catalog_mapping_lifecycle_and_scope(two_mis,demo_credentials):
+    from medroute.models import Service,ServiceMapping
+    tokens,password=demo_credentials
+    a,b,sa,sb,csrf,mode,calls,_=two_mis
+    local_id=uuid4()
+    with sa.begin() as db:
+        db.add(Service(id=local_id,organization_id=seed_id("A","org-A"),
+                       code="LOCAL-"+str(local_id),name="Отдельная тестовая услуга",active=True))
+    def login(user):
+        assert a.post("/local/login",json={"login":user,"password":password}).status_code==200
+        return {"X-CSRF-Token":a.cookies["medroute_csrf_a"]}
+    url="/local/admin/service-mappings"
+    payload={"serviceId":str(local_id),"targetOrgCode":"MO-B","externalCode":"CONSULT-01",
+             "externalServiceId":str(seed_id("B","service-B"))}
+    try:
+        # Каталог существует независимо от слотов и не раскрывает услуги МО без договора.
+        response=b.get("/v1/organizations/MO-B/services",headers={"Authorization":"Bearer "+tokens["D"],
+                       "X-Actor-Ref":"d-admin"})
+        assert response.status_code==200 and response.json()["items"]==[]
+        assert a.get(url).status_code==403
+        assert a.put(url,headers=csrf,json=payload).status_code==403
+        wrong=login("c-admin")
+        assert a.put(url,headers=wrong,json=payload).status_code==404
+        assert a.delete(f"{url}/{local_id}/MO-B",headers=wrong).status_code==404
+        admin=login("a-admin")
+        catalog=a.get("/local/admin/partner-services",params={"targetOrgCode":"MO-B"}).json()
+        assert {x["serviceId"] for x in catalog["items"]}>={payload["externalServiceId"]}
+        assert a.put(url,json=payload).status_code==403
+        assert a.put(url,headers=admin,json={**payload,"externalServiceId":str(uuid4())}).status_code==409
+        assert a.put(url,headers=admin,json={**payload,"externalCode":"UNKNOWN"}).status_code==409
+        assert a.put(url,headers=admin,json=payload).status_code==200
+        entries=a.get(url).json()["items"]
+        assert any(x["serviceId"]==str(local_id) and x["externalCode"]=="CONSULT-01" for x in entries)
+        doctor=login("a-doctor")
+        ref=a.post("/local/referrals",headers=doctor,json={"patientId":str(seed_id("A","patient-A")),
+                    "serviceId":str(local_id),"reason":"Сопоставление разных кодов"}).json()["id"]
+        slot=new_slot(sb)
+        sel=selection(a,ref,slot)
+        admin=login("a-admin")
+        assert a.delete(f"{url}/{local_id}/MO-B",headers=admin).status_code==200
+        doctor=login("a-doctor")
+        # Выбранный до отключения слот не может создать новую запись.
+        rejected=a.post(f"/local/referrals/{ref}/book",headers=doctor,json=sel)
+        assert rejected.status_code==404,rejected.text
+        admin=login("a-admin")
+        assert a.put(url,headers=admin,json=payload).status_code==200
+        doctor=login("a-doctor")
+        sel=selection(a,ref,slot)
+        booked=a.post(f"/local/referrals/{ref}/book",headers=doctor,json=sel)
+        assert booked.status_code==200 and booked.json()["status"]=="SCHEDULED",booked.text
+        admin=login("a-admin")
+        assert a.delete(f"{url}/{local_id}/MO-B",headers=admin).status_code==200
+        doctor=login("a-doctor")
+        assert a.get(f"/local/referrals/{ref}").json()["status"]=="SCHEDULED"
+        cancelled=a.post(f"/local/referrals/{ref}/cancel",headers=doctor,json={"intent":"CANCEL_BOOKING","reason":"Перенос"})
+        assert cancelled.status_code==200 and cancelled.json()["status"]=="AWAITING_BOOKING"
+        auditor=login("a-auditor")
+        assert {"SERVICE_MAPPING_SET","SERVICE_MAPPING_REMOVE"}<={x["action"] for x in a.get("/local/audit").json()["items"]}
+        assert a.get(url).status_code==403
+    finally:
+        with sa.begin() as db:
+            row=db.get(ServiceMapping,(local_id,seed_id("A","org-B")))
+            if row is not None:db.delete(row)
+            db.get(Service,local_id).active=False
