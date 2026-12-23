@@ -14,9 +14,10 @@
 - [ERD и словарь данных](docs/erd/README.md)
 - [Sequence-диаграммы](docs/sequence/README.md)
 - [Интеграционный контракт](docs/api/README.md)
-
 - [Приёмочные сценарии](docs/tests/README.md)
 - [Матрица трассировки](docs/05-traceability.md)
+
+- [Реализация и локальный запуск](docs/implementation.md)
 
 ## План
 
