@@ -1,10 +1,12 @@
 from contextlib import asynccontextmanager
 import asyncio
 from uuid import UUID, uuid4
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -12,6 +14,7 @@ from .auth import IntegrationAccessError, router as auth_router
 from .api_common import ApiError, correlation, problem_response
 from .integration import router as integration_router
 from .local import router as local_router
+from .management import router as management_router
 from .db import make_engine, make_session_factory
 from .settings import Settings
 
@@ -43,6 +46,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_router)
     app.include_router(integration_router)
     app.include_router(local_router)
+    app.include_router(management_router)
+
+    web=Path(__file__).with_name("web")
+    app.mount("/assets",StaticFiles(directory=web),name="assets")
+
+    @app.get("/",include_in_schema=False)
+    def homepage():
+        return FileResponse(web/"index.html",headers={"Cache-Control":"no-store"})
 
     @app.middleware("http")
     async def correlation_header(request, call_next):
@@ -53,6 +64,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except ValueError:
                 return problem_response("INVALID_REQUEST",uuid4())
         response = await call_next(request)
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["Referrer-Policy"]="no-referrer"
+        response.headers["Content-Security-Policy"]="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        if request.url.path.startswith("/local"):
+            response.headers["Cache-Control"]="no-store"
         if request.url.path.startswith("/v1/"):
             response.headers["X-Correlation-ID"] = str(correlation(request))
             response.headers["Cache-Control"] = "no-store"

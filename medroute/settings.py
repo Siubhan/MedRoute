@@ -1,11 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from sqlalchemy.engine import make_url
 
 @dataclass(frozen=True)
 class Settings:
     mis: str
-    database_url: str
+    database_url: str = field(repr=False)
     peer_url: str | None = None
     enable_worker: bool = False
 
