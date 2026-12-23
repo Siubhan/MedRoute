@@ -157,6 +157,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CommandSucceeded'
+                properties:
+                  appointment:
+                    properties:
+                      status:
+                        const: BOOKED
+                      revision:
+                        const: 1
               example: &id008
                 commandKey: 10000000-0000-4000-8000-000000000002
                 state: SUCCEEDED
@@ -233,7 +240,7 @@ paths:
       - Запись
       description: Применяется только к записи данной отправляющей МО, до начала времени приёма, пока
         статус BOOKED. МИС получателя освобождает будущее место, сохраняет итог и событие атомарно. Отзыв
-        новой записи не запрещает отмену старой. Повторы с тем же ключом возвращают первоначальный итог;
+        разрешения на новые записи не запрещает отмену старой. Повторы с тем же ключом возвращают первоначальный итог;
         при неизвестном результате блокируется повторная запись.
       parameters:
       - $ref: '#/components/parameters/ActorRef'
@@ -253,6 +260,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CommandSucceeded'
+                properties:
+                  appointment:
+                    properties:
+                      status:
+                        const: CANCELLED
               example: &id018
                 commandKey: 10000000-0000-4000-8000-000000000003
                 state: SUCCEEDED
@@ -1015,6 +1027,17 @@ components:
           not:
             required:
             - cancelReason
+      - if:
+          properties:
+            status:
+              enum:
+              - BOOKED
+              - CANCELLED
+              - NO_SHOW
+        then:
+          properties:
+            latestConclusionVersion:
+              const: 0
       examples:
       - *id015
       - *id016
@@ -1197,6 +1220,8 @@ components:
         conclusionVersion:
           type: integer
           minimum: 1
+          description: Для события заключения должно совпадать с appointment.latestConclusionVersion.
+            Равенство проверяется приложением дополнительно к проверке схемы.
       allOf:
       - if:
           properties:
@@ -1228,6 +1253,8 @@ components:
               properties:
                 status:
                   const: BOOKED
+                revision:
+                  const: 1
       - if:
           properties:
             type:
@@ -1248,6 +1275,8 @@ components:
               properties:
                 status:
                   const: COMPLETED
+                latestConclusionVersion:
+                  const: 0
       - if:
           properties:
             type:
