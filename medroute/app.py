@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -6,7 +7,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from .auth import router as auth_router
+from .auth import IntegrationAccessError, router as auth_router
+from .api_common import ApiError, correlation, problem_response
+from .integration import router as integration_router
 from .db import make_engine, make_session_factory
 from .settings import Settings
 
@@ -26,10 +29,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.sessions = make_session_factory(engine)
 
     app.include_router(auth_router)
+    app.include_router(integration_router)
+
+    @app.middleware("http")
+    async def correlation_header(request, call_next):
+        if request.url.path.startswith("/v1/"):
+            try:
+                raw = request.headers.get("X-Correlation-ID")
+                request.state.correlation_id = UUID(raw) if raw else uuid4()
+            except ValueError:
+                return problem_response("INVALID_REQUEST",uuid4())
+        response = await call_next(request)
+        if request.url.path.startswith("/v1/"):
+            response.headers["X-Correlation-ID"] = str(correlation(request))
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(ApiError)
+    @app.exception_handler(IntegrationAccessError)
+    def domain_error(request: Request, exc):
+        return problem_response(exc.code,correlation(request))
+
+    @app.exception_handler(SQLAlchemyError)
+    def db_error(request: Request, exc):
+        if request.url.path.startswith("/v1/"):
+            return problem_response("TEMPORARILY_UNAVAILABLE",correlation(request))
+        return JSONResponse({"detail":"МИС временно недоступна"},status_code=503)
+
 
     @app.exception_handler(RequestValidationError)
     def invalid_input(request: Request, exc: RequestValidationError):
         # Никогда не возвращать входное тело, логин, пароль или токен.
+        if request.url.path.startswith("/v1/"):
+            return problem_response("INVALID_REQUEST",correlation(request))
         return JSONResponse({"detail": "Некорректные данные запроса"}, status_code=400)
 
     @app.get("/healthz", include_in_schema=False)
