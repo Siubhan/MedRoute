@@ -71,7 +71,7 @@ jobs:
           docker compose -f compose.test.yaml config --quiet
           docker compose up --build -d
           for port in 8801 8802; do
-            curl --fail --retry 30 --retry-connrefused --retry-delay 2 --max-time 4 "http://127.0.0.1:$port/healthz"
+            curl -fsS --retry 30 --retry-all-errors --retry-delay 2 --max-time 4 "http://127.0.0.1:$port/healthz" || { docker compose ps; docker compose logs --tail 50 mis-a mis-b; exit 1; }
           done
       - name: Stop temporary Compose demo
         if: always()
