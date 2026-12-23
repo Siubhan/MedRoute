@@ -3,9 +3,11 @@ from uuid import UUID
 from fastapi import APIRouter,Depends,HTTPException,Query,Request
 from sqlalchemy import select
 from .auth import Actor,roles
-from .models import Patient,Service,Organization,ServiceMapping,Referral
+from .models import Patient,Service,Organization,ServiceMapping,Referral,Appointment,ScheduleSlot
 from .sender import (ReferralInput,SelectSlotInput,create_referral,get_referral,referral_view,
-                     lookup_slots,prepare_booking,pending_command,send_or_reconcile)
+                     lookup_slots,prepare_booking,pending_command,send_or_reconcile,CancelReferralInput,prepare_cancel)
+
+from .lifecycle import (OutcomeInput,ConclusionInput,local_appointment_view,set_outcome,write_conclusion,get_local_appointment)
 
 router=APIRouter(prefix="/local")
 
@@ -61,3 +63,39 @@ def reconcile_referral(ref_id:UUID,request:Request,actor:Actor=Depends(roles("DO
     if key:send_or_reconcile(request.app,key)
     with request.app.state.sessions() as db:
         return referral_view(db,get_referral(db,actor,ref_id))
+
+@router.post("/referrals/{ref_id}/cancel")
+def cancel_referral(ref_id:UUID,data:CancelReferralInput,request:Request,actor:Actor=Depends(roles("DOCTOR"))):
+    with request.app.state.sessions.begin() as db:
+        key=prepare_cancel(db,actor,ref_id,data)
+    if key:send_or_reconcile(request.app,key,first=True)
+    with request.app.state.sessions() as db:
+        return referral_view(db,get_referral(db,actor,ref_id))
+
+@router.get("/appointments")
+def local_appointments(request:Request,actor:Actor=Depends(roles("RECEIVER","SCHEDULER"))):
+    with request.app.state.sessions() as db:
+        stmt=(select(Appointment,ScheduleSlot).join(ScheduleSlot,ScheduleSlot.id==Appointment.slot_id)
+              .where(Appointment.provider_org_id==actor.org_id))
+        if actor.role=="RECEIVER":
+            stmt=stmt.where(ScheduleSlot.practitioner_id==actor.practitioner_id)
+        return {"items":[local_appointment_view(db,a,s,actor) for a,s in
+                         db.execute(stmt.order_by(ScheduleSlot.starts_at.desc()).limit(100))]}
+
+@router.get("/appointments/{appointment_id}")
+def local_appointment(appointment_id:UUID,request:Request,actor:Actor=Depends(roles("RECEIVER","SCHEDULER"))):
+    with request.app.state.sessions() as db:
+        appt,slot=get_local_appointment(db,actor,appointment_id)
+        return local_appointment_view(db,appt,slot,actor)
+
+@router.post("/appointments/{appointment_id}/outcome")
+def outcome(appointment_id:UUID,data:OutcomeInput,request:Request,actor:Actor=Depends(roles("RECEIVER"))):
+    with request.app.state.sessions.begin() as db:
+        appt,slot=set_outcome(db,actor,appointment_id,data)
+        return local_appointment_view(db,appt,slot,actor)
+
+@router.post("/appointments/{appointment_id}/conclusions",status_code=201)
+def create_conclusion(appointment_id:UUID,data:ConclusionInput,request:Request,actor:Actor=Depends(roles("RECEIVER"))):
+    with request.app.state.sessions.begin() as db:
+        appt,slot=write_conclusion(db,actor,appointment_id,data)
+        return local_appointment_view(db,appt,slot,actor)

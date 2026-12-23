@@ -165,6 +165,39 @@ def prepare_booking(db,actor,ref_id,selection):
     db.flush()
     return key
 
+class CancelReferralInput(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    intent:Literal["CANCEL_BOOKING","CANCEL_REFERRAL"]
+    reason:str=Field(min_length=1,max_length=1000)
+
+def prepare_cancel(db,actor,ref_id,data):
+    ref=get_referral(db,actor,ref_id,lock=True)
+    if pending_command(db,ref.id):
+        raise HTTPException(409,"Сначала дождитесь исхода предыдущей команды")
+    if not data.reason.strip():
+        raise HTTPException(400,"Укажите причину")
+    projection=active_projection(db,ref.id)
+    if projection is None:
+        if data.intent=="CANCEL_REFERRAL" and ref.status in {"DRAFT","AWAITING_BOOKING"}:
+            ref.status="CANCELLED";ref.revision+=1;ref.updated_at=utcnow()
+            audit_record(db,scope_org_id=actor.org_id,actor_org_id=actor.org_id,actor_ref=actor.login,
+                action="CANCEL_REFERRAL",object_type="REFERRAL",object_id=ref.id)
+            return None
+        raise HTTPException(409,"Нет действующей записи для отмены")
+    if ref.status!="SCHEDULED":
+        raise HTTPException(409,"Неизвестный исход записи")
+    key=uuid4()
+    target=db.get(Organization,projection.receiver_org_id)
+    body={"reason":data.reason.strip()}
+    db.add(OutboundCommand(command_key=key,referral_id=ref.id,target_org_id=target.id,
+             appointment_projection_id=projection.id,command_type="CANCEL",intent=data.intent,
+             request_payload=body,payload_hash=canonical_hash("CANCEL",target.external_code,body,projection.external_appointment_id),
+             status="PENDING"))
+    audit_record(db,scope_org_id=actor.org_id,actor_org_id=actor.org_id,actor_ref=actor.login,
+                 action="CANCEL_REQUEST",object_type="COMMAND",object_id=key)
+    db.flush()
+    return key
+
 def command_info(db,cmd):
     ref=db.get(Referral,cmd.referral_id)
     source=db.get(Organization,ref.sender_org_id).external_code
@@ -215,6 +248,45 @@ def apply_book_outcome(db,key,result):
                  actor_ref=db.get(Practitioner,ref.author_id).reference,action="BOOK_RESULT",
                  object_type="COMMAND",object_id=key,outcome=cmd.status)
 
+def apply_cancel_outcome(db,key,result):
+    cmd=db.get(OutboundCommand,key)
+    ref=db.scalar(select(Referral).where(Referral.id==cmd.referral_id).with_for_update())
+    cmd=db.scalar(select(OutboundCommand).where(OutboundCommand.command_key==key)
+                  .with_for_update().execution_options(populate_existing=True))
+    if cmd.status!="PENDING" or result.get("state")=="PROCESSING":return
+    if result.get("commandKey")!=str(key):raise ValueError("Different command key")
+    source,target,_,payload=command_info(db,cmd)
+    projection=db.get(RemoteAppointment,cmd.appointment_projection_id)
+    if result.get("state")=="SUCCEEDED":
+        snap=Snapshot.model_validate(result["appointment"])
+        if (snap.appointmentId!=projection.external_appointment_id or snap.referralId!=ref.id
+            or snap.providerOrgCode!=target or snap.referringOrgCode!=source
+            or snap.slotId!=projection.external_slot_id or snap.serviceId!=projection.external_service_id
+            or snap.startsAt!=projection.starts_at or snap.endsAt!=projection.ends_at
+            or snap.status!="CANCELLED" or snap.revision<2):
+            raise ValueError("Different cancellation result")
+        if snap.revision>=projection.last_revision:
+            projection.status=snap.status;projection.last_revision=snap.revision
+            projection.cancel_reason=snap.cancelReason
+        elif projection.status!="CANCELLED":
+            raise ValueError("Newer non-cancelled appointment")
+        ref.status="CANCELLED" if cmd.intent=="CANCEL_REFERRAL" else "AWAITING_BOOKING"
+        cmd.status="SUCCEEDED"
+    elif result.get("state")=="REJECTED":
+        error=result.get("problem")
+        if not isinstance(error,dict) or error.get("code") not in DEFINITIVE_CODES:
+            raise ValueError("Unconfirmed rejection")
+        # Если независимое событие уже сообщило об отмене, оно не является
+        # подтверждением именно нашей команды и не меняет intent на CANCEL_REFERRAL.
+        if projection.status in {"CANCELLED","NO_SHOW"}:
+            ref.status="AWAITING_BOOKING"
+        cmd.status="REJECTED"
+    else:raise ValueError("Unknown command state")
+    cmd.outcome=result;cmd.updated_at=utcnow();ref.revision+=1;ref.updated_at=utcnow()
+    audit_record(db,scope_org_id=ref.sender_org_id,actor_org_id=ref.sender_org_id,
+          actor_ref=db.get(Practitioner,ref.author_id).reference,action="CANCEL_RESULT",
+          object_type="COMMAND",object_id=key,outcome=cmd.status)
+
 DEFINITIVE_CODES={"AGREEMENT_NOT_ACTIVE","SERVICE_NOT_ALLOWED","SLOT_NOT_EXPOSED",
                   "SLOT_UNAVAILABLE","SLOT_IN_PAST","PATIENT_NOT_RESOLVED",
                   "APPOINTMENT_ALREADY_BOOKED","INVALID_REQUEST","INVALID_APPOINTMENT_STATE"}
@@ -243,8 +315,11 @@ def send_or_reconcile(app,key,*,first=False):
         if cmd is None or cmd.status!="PENDING":return
         source,target,actor,payload=command_info(db,cmd)
         kind=cmd.command_type
-        if kind!="BOOK":raise ValueError("Unsupported command type")
         path="/appointments"
+        if kind=="CANCEL":
+            projection=db.get(RemoteAppointment,cmd.appointment_projection_id)
+            path+=f"/{projection.external_appointment_id}/cancel"
+        elif kind!="BOOK":raise ValueError("Unsupported command type")
     result=None
     try:
         if first:
@@ -260,7 +335,7 @@ def send_or_reconcile(app,key,*,first=False):
                 result=parse_result(reply,key,kind,is_query=True)
         if result is not None and result.get("state")!="PROCESSING":
             with app.state.sessions.begin() as db:
-                apply_book_outcome(db,key,result)
+                (apply_book_outcome if kind=="BOOK" else apply_cancel_outcome)(db,key,result)
             return
     except (PeerUnavailable,ValueError,KeyError,TypeError):
         pass

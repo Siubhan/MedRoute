@@ -243,30 +243,35 @@ def command_state(command):
         return {"commandKey":str(command.command_key),"state":"PROCESSING"}
     return command.outcome
 
-def execute_book_command(db,ctx,key):
+def execute_command(db,ctx,key):
     command=db.scalar(select(CommandInbox).where(CommandInbox.sender_org_id==ctx.source_org_id,
             CommandInbox.receiver_org_id==ctx.target_org_id,CommandInbox.command_key==key).with_for_update(nowait=True))
     if command is None:
         raise ApiError("RESOURCE_NOT_FOUND")
     if command.status!="PROCESSING":
         return command.outcome
-    if command.command_type!="BOOK":
-        raise ApiError("IDEMPOTENCY_CONFLICT")
     req=command.request_payload
+    kind=command.command_type
     actor=req["actor_ref"]; cid=UUID(req["correlation_id"])
     # Savepoint откатывает частично созданный объект при определённом отказе.
     try:
         with db.begin_nested():
-            appt=book_partner(db,ctx,BookingInput.model_validate(req["body"]))
+            if kind=="BOOK":
+                appt=book_partner(db,ctx,BookingInput.model_validate(req["body"]))
+            elif kind=="CANCEL":
+                from .lifecycle import cancel_partner, CancellationInput
+                appt=cancel_partner(db,ctx,UUID(req["resource"]),CancellationInput.model_validate(req["body"]))
+            else:
+                raise ApiError("INVALID_REQUEST")
             outcome={"commandKey":str(key),"state":"SUCCEEDED","appointment":appointment_snapshot(db,appt)}
             command.status="SUCCEEDED";command.outcome=outcome;command.appointment_id=appt.id
             command.updated_at=utcnow()
             audit_record(db,scope_org_id=ctx.target_org_id,actor_org_id=ctx.source_org_id,actor_ref=actor,
-                action="BOOK",object_type="APPOINTMENT",object_id=appt.id,outcome="SUCCEEDED",correlation_id=cid)
+                action=kind,object_type="APPOINTMENT",object_id=appt.id,outcome="SUCCEEDED",correlation_id=cid)
             db.flush()
     except ApiError as error:
         outcome={"commandKey":str(key),"state":"REJECTED","problem":problem(error.code,cid)}
         command.status="REJECTED";command.outcome=outcome;command.updated_at=utcnow()
         audit_record(db,scope_org_id=ctx.target_org_id,actor_org_id=ctx.source_org_id,actor_ref=actor,
-                action="BOOK",object_type="COMMAND",object_id=key,outcome=error.code,correlation_id=cid)
+                action=kind,object_type="COMMAND",object_id=key,outcome=error.code,correlation_id=cid)
     return outcome
