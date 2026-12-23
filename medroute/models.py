@@ -163,6 +163,7 @@ class ServiceMapping(Base):
     sender_service_id = ref("service", primary_key=True)
     target_org_id = ref("organization", primary_key=True)
     external_code = Column(String(100), nullable=False)
+    external_service_id = Column(UUID(as_uuid=True), nullable=True)
 
 
 class InboundReferral(Base):

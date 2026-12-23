@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from .auth import IntegrationAccessError, router as auth_router
 from .api_common import ApiError, correlation, problem_response
 from .integration import router as integration_router
+from .local import router as local_router
 from .db import make_engine, make_session_factory
 from .settings import Settings
 
@@ -30,6 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth_router)
     app.include_router(integration_router)
+    app.include_router(local_router)
 
     @app.middleware("http")
     async def correlation_header(request, call_next):

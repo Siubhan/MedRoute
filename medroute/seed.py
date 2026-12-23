@@ -55,7 +55,7 @@ def seed_demo(db, mis: str, tokens: dict[str, str], password: str):
             db.add(IntegrationCredential(id=seed_id(mis,f"credential-{s}-{c}"), source_org_id=orgs[s].id,
                                          target_org_id=orgs[c].id, token_hash=digest(tokens[s]), active=True))
             db.add(ServiceMapping(sender_service_id=services[c].id, target_org_id=orgs[s].id,
-                                  external_code="CONSULT-01"))
+                                  external_code="CONSULT-01",external_service_id=seed_id("B" if s=="B" else "A","service-"+s)))
     now = utcnow()
     if mis == "B":
         for c in ("A","C","D"):
