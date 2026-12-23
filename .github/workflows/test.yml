@@ -45,8 +45,6 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      TEST_DATABASE_A: postgresql+psycopg://medroute@127.0.0.1:${{ job.services.postgres_a.ports[5432] }}/medroute_a
-      TEST_DATABASE_B: postgresql+psycopg://medroute@127.0.0.1:${{ job.services.postgres_b.ports[5432] }}/medroute_b
       MEDROUTE_BROWSER_TEST: "1"
       COMPOSE_PROJECT_NAME: medroute-ci-${{ github.run_id }}
     steps:
@@ -62,6 +60,9 @@ jobs:
           python -m pip check
           python -m playwright install --with-deps chromium
       - name: PostgreSQL, contract, HTTP and browser acceptance
+        env:
+          TEST_DATABASE_A: postgresql+psycopg://medroute@127.0.0.1:${{ job.services.postgres_a.ports['5432'] }}/medroute_a
+          TEST_DATABASE_B: postgresql+psycopg://medroute@127.0.0.1:${{ job.services.postgres_b.ports['5432'] }}/medroute_b
         run: python -m pytest -q
       - name: Validate and start isolated Compose demo
         run: |
