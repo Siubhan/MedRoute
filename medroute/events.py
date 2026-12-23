@@ -14,7 +14,8 @@ from .audit import record as audit_record
 from .auth import IntegrationContext,utcnow
 from .models import (Appointment,EventInbox,Organization,OutboxEvent,OutboundCommand,
                      Referral,RemoteAppointment,RemoteConclusion)
-from .peer import call_peer,PeerUnavailable
+from .peer import call_peer,PeerUnavailable,retry_delay
+from .wire import WireDateTime
 from .sender import Snapshot,pending_command,active_projection
 
 EventKind=Literal["APPOINTMENT_BOOKED","APPOINTMENT_CANCELLED","APPOINTMENT_COMPLETED",
@@ -24,7 +25,7 @@ class UpdateEvent(BaseModel):
     model_config=ConfigDict(extra="forbid")
     eventId:UUID
     type:EventKind
-    occurredAt:AwareDatetime
+    occurredAt:WireDateTime
     appointment:Snapshot
     conclusionVersion:int|None=Field(default=None,ge=1)
 
@@ -39,7 +40,7 @@ class UpdateEvent(BaseModel):
                 self.type=="CONCLUSION_REVISED" and self.conclusionVersion<2):
                 raise ValueError("Invalid conclusion type")
         else:
-            if self.conclusionVersion is not None or snap.status!=self.type.removeprefix("APPOINTMENT_"):
+            if "conclusionVersion" in self.model_fields_set or snap.status!=self.type.removeprefix("APPOINTMENT_"):
                 raise ValueError("Invalid event status")
             if self.type=="APPOINTMENT_BOOKED" and snap.revision!=1:
                 raise ValueError("Invalid booked revision")
@@ -52,11 +53,13 @@ class ConclusionDocument(BaseModel):
     appointmentId:UUID
     version:int=Field(ge=1)
     authorRef:str=Field(min_length=1,max_length=128)
-    createdAt:AwareDatetime
+    createdAt:WireDateTime
     text:str=Field(min_length=1,max_length=40000)
     changeReason:str|None=Field(default=None,min_length=1,max_length=1000)
     @model_validator(mode="after")
     def reason_for_revision(self):
+        if "changeReason" in self.model_fields_set and self.changeReason is None:
+            raise ValueError("Unexpected null change reason")
         if self.version>=2 and not (self.changeReason and self.changeReason.strip()):
             raise ValueError("A revised conclusion must include its reason")
         return self
@@ -229,7 +232,14 @@ def deliver_outbox(app,event_id):
         row.attempts+=1;row.next_attempt_at=utcnow()+timedelta(seconds=min(60,2**min(row.attempts,6)))
     try:
         reply=call_peer(app,"POST",source,target,"/events",body=payload)
-        if reply.status_code!=200:return
+        if reply.status_code!=200:
+            delay=retry_delay(reply,0)
+            if delay:
+                with app.state.sessions.begin() as db:
+                    row=db.scalar(select(OutboxEvent).where(OutboxEvent.id==event_id).with_for_update())
+                    if row.delivery_status=="PENDING":
+                        row.next_attempt_at=max(row.next_attempt_at,utcnow()+timedelta(seconds=delay))
+            return
         ack=reply.json()
         if (not isinstance(ack,dict) or ack.get("eventId")!=str(event_id)
                or ack.get("state") not in {"APPLIED","DUPLICATE","STALE"}):return

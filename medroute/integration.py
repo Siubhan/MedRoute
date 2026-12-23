@@ -11,6 +11,7 @@ from .booking import (BookingInput, appointment_snapshot, claim_command, command
 from .models import CommandInbox, OutboxEvent
 from .lifecycle import CancellationInput, conclusion_document
 from .events import UpdateEvent, ingest_event, process_event
+from .wire import parse_datetime
 from sqlalchemy import select
 
 router=APIRouter(prefix="/v1/organizations/{orgCode}")
@@ -20,12 +21,14 @@ def context(db,request,org):
 
 @router.get("/slots")
 def slots(orgCode:str, request:Request, serviceCode:str=Query(min_length=1,max_length=100),
-          from_:datetime=Query(alias="from"),to:datetime=Query(),
+          from_:str=Query(alias="from",max_length=60),to:str=Query(max_length=60),
           limit:int=Query(default=50,ge=1,le=100),cursor:str|None=Query(default=None,max_length=512),
           actor:str=Header(alias="X-Actor-Ref",min_length=1,max_length=128)):
     with request.app.state.sessions() as db:
         ctx=context(db,request,orgCode)
-        return response_json(list_slots(db,ctx,serviceCode,from_,to,limit,cursor))
+        try:start,end=parse_datetime(from_),parse_datetime(to)
+        except ValueError:raise ApiError("INVALID_REQUEST") from None
+        return response_json(list_slots(db,ctx,serviceCode,start,end,limit,cursor))
 
 def command_result(request, orgCode, result,kind="BOOK"):
     if result["state"]=="PROCESSING":

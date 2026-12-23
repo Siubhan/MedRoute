@@ -116,3 +116,28 @@ def test_no_show_allows_new_slot_without_old_event_regression(two_mis,demo_crede
     assert a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel).json()["status"]=="SCHEDULED"
     assert a.post("/v1/organizations/MO-A/events",headers=event_header(tokens),json=e2).status_code==200
     assert a.get(f"/local/referrals/{ref}").json()["status"]=="SCHEDULED"
+
+def test_result_after_agreement_expiry_and_late_book_reply(two_mis,demo_credentials,monkeypatch):
+    from medroute import lifecycle
+    from medroute.models import PartnerAgreement,OutboundCommand,Referral
+    from medroute.sender import apply_book_outcome
+    a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    ref,slot,aid=booked(two_mis)
+    with sb.begin() as db:
+        later=db.get(ScheduleSlot,slot).starts_at+timedelta(minutes=31)
+        db.get(PartnerAgreement,seed_id("B","agreement-A")).status="REVOKED"
+    monkeypatch.setattr(lifecycle,"utcnow",lambda:later)
+    try:
+        h=receiver_login(b,password)
+        assert b.post(f"/local/appointments/{aid}/outcome",headers=h,json={"status":"COMPLETED"}).status_code==200
+        assert b.post(f"/local/appointments/{aid}/conclusions",headers=h,json={"text":"Синтетическое"}).status_code==201
+        for e in history(b,aid,tokens):
+            assert a.post("/v1/organizations/MO-A/events",headers=event_header(tokens),json=e).status_code==200
+        assert a.get(f"/local/referrals/{ref}").json()["status"]=="CLOSED"
+        with sa.begin() as db:
+            cmd=db.scalar(select(OutboundCommand).where(OutboundCommand.referral_id==UUID(ref)))
+            apply_book_outcome(db,cmd.command_key,cmd.outcome)
+            assert db.get(Referral,UUID(ref)).status=="CLOSED"
+        assert a.get(f"/local/referrals/{ref}/conclusions").json()["items"][0]["text"]=="Синтетическое"
+    finally:
+        with sb.begin() as db:db.get(PartnerAgreement,seed_id("B","agreement-A")).status="ACTIVE"

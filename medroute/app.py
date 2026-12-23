@@ -15,6 +15,7 @@ from .api_common import ApiError, correlation, problem_response
 from .integration import router as integration_router
 from .local import router as local_router
 from .management import router as management_router
+from .limits import RequestLimits
 from .db import make_engine, make_session_factory
 from .settings import Settings
 
@@ -92,6 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.url.path.startswith("/v1/"):
             return problem_response("INVALID_REQUEST",correlation(request))
         return JSONResponse({"detail": "Некорректные данные запроса"}, status_code=400)
+
+    app.add_middleware(RequestLimits)
 
     @app.get("/healthz", include_in_schema=False)
     def health():

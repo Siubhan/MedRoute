@@ -190,6 +190,11 @@ def book_partner(db,ctx,data):
     referral=db.scalar(select(InboundReferral).filter_by(**identity).with_for_update())
     if referral.patient_id!=mapping.patient_id or referral.sender_patient_ref!=data.patientRef:
         raise ApiError("PATIENT_NOT_RESOLVED")
+    if referral.sender_doctor_ref!=data.referringPractitionerRef:
+        raise ApiError("INVALID_REQUEST")
+    previous=db.scalar(select(Appointment.referral_snapshot).where(Appointment.inbound_referral_id==referral.id).limit(1))
+    if previous and previous.get("serviceId")!=str(data.serviceId):
+        raise ApiError("SERVICE_NOT_ALLOWED")
     if db.scalar(select(Appointment.id).where(Appointment.inbound_referral_id==referral.id,
                                             Appointment.status.in_(("BOOKED","COMPLETED"))).limit(1)) is not None:
         raise ApiError("APPOINTMENT_ALREADY_BOOKED")

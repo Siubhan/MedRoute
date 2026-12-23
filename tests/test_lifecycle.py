@@ -92,3 +92,23 @@ def test_cancel_permitted_after_agreement_revoked(two_mis,demo_credentials):
         assert r.status_code==200 and r.json()["status"]=="AWAITING_BOOKING",r.text
     finally:
         with sb.begin() as db:db.get(PartnerAgreement,seed_id("B","agreement-A")).status="ACTIVE"
+
+def test_awaiting_local_cancel_avoids_second_peer_command(two_mis):
+    a,b,sa,sb,csrf,mode,calls,password=two_mis
+    ref,slot,aid=booked(two_mis)
+    r=a.post(f"/local/referrals/{ref}/cancel",headers=csrf,json={"intent":"CANCEL_BOOKING","reason":"Тест"})
+    assert r.json()["status"]=="AWAITING_BOOKING"
+    n=len(calls)
+    r=a.post(f"/local/referrals/{ref}/cancel",headers=csrf,json={"intent":"CANCEL_REFERRAL","reason":"Тест"})
+    assert r.json()["status"]=="CANCELLED" and len(calls)==n
+
+def test_past_booked_slot_cannot_be_cancelled(two_mis,demo_credentials,monkeypatch):
+    from medroute import lifecycle
+    a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    ref,slot,aid=booked(two_mis)
+    with sb() as db:later=db.get(ScheduleSlot,slot).starts_at
+    monkeypatch.setattr(lifecycle,"utcnow",lambda:later)
+    r=b.post(f"/v1/organizations/MO-B/appointments/{aid}/cancel",headers=headers(tokens,key=uuid4()),
+            json={"reason":"Поздно"})
+    assert r.status_code==409 and r.json()["code"]=="INVALID_APPOINTMENT_STATE"
+    with sb() as db:assert db.get(Appointment,UUID(aid)).status=="BOOKED"

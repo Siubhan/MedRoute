@@ -84,6 +84,8 @@ def test_booking_idempotency_historical_reads(bclient,demo_credentials):
     assert client.post(P+"/appointments",json=payload,headers=headers(tokens,key=key)).json()==result
     conflict=client.post(P+"/appointments",json={**payload,"reason":"other"},headers=headers(tokens,key=key))
     assert conflict.status_code==409 and conflict.json()["code"]=="IDEMPOTENCY_CONFLICT"
+    different_type=client.post(P+f"/appointments/{aid}/cancel",json={"reason":"synthetic"},headers=headers(tokens,key=key))
+    assert different_type.status_code==409 and different_type.json()["code"]=="IDEMPOTENCY_CONFLICT"
     assert client.get(P+f"/commands/{key}",headers=headers(tokens)).json()==result
     assert client.get(P+f"/appointments/{aid}",headers=headers(tokens)).json()==result["appointment"]
     assert client.get(P+f"/appointments/{aid}",headers=headers(tokens,"C")).status_code==404
@@ -211,3 +213,71 @@ def test_concurrent_same_key_replays_one_appointment(bclient,demo_credentials):
         if r.status_code==201:assert r.json()==final.json()
     with sessions() as db:
         assert db.scalar(select(func.count()).select_from(Appointment).where(Appointment.slot_id==slot))==1
+
+def test_search_bounds_and_multiple_agreements(bclient,demo_credentials):
+    from medroute.models import AgreementService
+    client,sessions=bclient;tokens,_=demo_credentials
+    start=utcnow()+timedelta(days=12);end=start+timedelta(hours=1)
+    target=new_slot(sessions,starts_at=start,ends_at=start+timedelta(minutes=30))
+    boundary=new_slot(sessions,starts_at=end,ends_at=end+timedelta(minutes=30))
+    closed=new_slot(sessions,status="CLOSED",starts_at=start,ends_at=start+timedelta(minutes=30))
+    occupied=new_slot(sessions,starts_at=start,ends_at=start+timedelta(minutes=30))
+    past=new_slot(sessions,starts_at=utcnow()-timedelta(days=1),ends_at=utcnow()-timedelta(hours=1))
+    with sessions.begin() as db:
+        book_internal(db,seed_id("B","org-B"),occupied,seed_id("B","patient-B"))
+        g=PartnerAgreement(id=uuid4(),sender_org_id=seed_id("B","org-A"),receiver_org_id=seed_id("B","org-B"),
+                           status="ACTIVE",valid_from=utcnow()-timedelta(days=1),valid_until=utcnow()+timedelta(days=30))
+        db.add(g);db.flush();gid=g.id
+        db.add(AgreementService(agreement_id=gid,service_id=seed_id("B","service-B"),receiver_org_id=seed_id("B","org-B")))
+    try:
+        r=client.get(P+"/slots",headers=headers(tokens),params={"serviceCode":"CONSULT-01","from":start.isoformat(),"to":end.isoformat()})
+        assert r.status_code==200 and [x["slotId"] for x in r.json()["items"]]==[str(target)]
+        assert set(r.json()["items"][0]["agreementIds"])=={str(seed_id("B","agreement-A")),str(gid)}
+        r=client.post(P+"/appointments",headers=headers(tokens,key=uuid4()),json=body(past))
+        assert r.json()["code"]=="SLOT_IN_PAST"
+        r=client.get(P+"/slots",headers=headers(tokens),params={"serviceCode":"CONSULT-01","from":"12345","to":end.isoformat()})
+        assert r.status_code==400
+    finally:
+        with sessions.begin() as db:db.get(PartnerAgreement,gid).status="REVOKED"
+
+def test_rejected_key_remains_rejected_after_slot_freed(bclient,demo_credentials):
+    client,sessions=bclient;tokens,_=demo_credentials;slot=new_slot(sessions)
+    first=client.post(P+"/appointments",json=body(slot),headers=headers(tokens,key=uuid4()))
+    assert first.status_code==201
+    aid=first.json()["appointment"]["appointmentId"]
+    key=uuid4();payload=body(slot,"C")
+    assert client.post(P+"/appointments",json=payload,headers=headers(tokens,"C",key)).json()["code"]=="SLOT_UNAVAILABLE"
+    assert client.post(P+f"/appointments/{aid}/cancel",json={"reason":"synthetic"},headers=headers(tokens,key=uuid4())).status_code==200
+    assert client.post(P+"/appointments",json=payload,headers=headers(tokens,"C",key)).json()["code"]=="SLOT_UNAVAILABLE"
+    assert client.post(P+"/appointments",json=payload,headers=headers(tokens,"C",uuid4())).status_code==201
+
+def test_stale_search_and_wrong_service(bclient,demo_credentials):
+    client,sessions=bclient;tokens,_=demo_credentials;slot=new_slot(sessions)
+    now=utcnow()
+    r=client.get(P+"/slots",headers=headers(tokens),params={"serviceCode":"CONSULT-01",
+                "from":now.isoformat(),"to":(now+timedelta(days=5)).isoformat(),"limit":100})
+    assert any(x["slotId"]==str(slot) for x in r.json()["items"])
+    bad=client.post(P+"/appointments",headers=headers(tokens,key=uuid4()),json={**body(slot),"serviceId":str(uuid4())})
+    assert bad.status_code==409 and bad.json()["code"]=="SERVICE_NOT_ALLOWED"
+    with sessions.begin() as db:db.get(PartnerAgreement,seed_id("B","agreement-A")).status="REVOKED"
+    try:
+        r=client.post(P+"/appointments",headers=headers(tokens,key=uuid4()),json=body(slot))
+        assert r.status_code==409 and r.json()["code"]=="AGREEMENT_NOT_ACTIVE"
+    finally:
+        with sessions.begin() as db:db.get(PartnerAgreement,seed_id("B","agreement-A")).status="ACTIVE"
+    with sessions.begin() as db:db.get(ScheduleSlot,slot).partner_access="NONE"
+    r=client.post(P+"/appointments",headers=headers(tokens,key=uuid4()),json=body(slot))
+    assert r.status_code==409 and r.json()["code"]=="SLOT_NOT_EXPOSED"
+
+def test_agreement_expiry_boundary_and_unlisted_service(bclient,demo_credentials):
+    client,sessions=bclient;tokens,_=demo_credentials;slot=new_slot(sessions)
+    now=utcnow();p={"serviceCode":"CONSULT-01","from":now.isoformat(),"to":(now+timedelta(days=5)).isoformat()}
+    assert client.get(P+"/slots",headers=headers(tokens),params={**p,"serviceCode":"MISSING"}).status_code==403
+    with sessions.begin() as db:
+        g=db.get(PartnerAgreement,seed_id("B","agreement-A"));old=g.valid_until;g.valid_until=now
+    try:
+        # Valid_until исключается из периода.
+        assert client.get(P+"/slots",headers=headers(tokens),params=p).status_code==403
+        assert client.post(P+"/appointments",headers=headers(tokens,key=uuid4()),json=body(slot)).json()["code"]=="AGREEMENT_NOT_ACTIVE"
+    finally:
+        with sessions.begin() as db:db.get(PartnerAgreement,seed_id("B","agreement-A")).valid_until=old

@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select,delete
 from sqlalchemy.orm import Session
 
 from .audit import record as audit_record
@@ -155,6 +155,7 @@ def login(data: LoginInput, request: Request, response: Response,
         practitioner = db.get(Practitioner, user.practitioner_id)
         if not practitioner or not practitioner.active:
             raise HTTPException(401, "Неверный логин или пароль")
+    db.execute(delete(LocalSession).where(LocalSession.expires_at<=utcnow()))
     previous = request.cookies.get(cookie_name(request, "session"))
     if previous and len(previous) <= 256:
         previous_row = db.get(LocalSession, digest(previous))

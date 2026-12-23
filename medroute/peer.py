@@ -29,3 +29,9 @@ def call_peer(app,method,source_org_code,target_org_code,path,*,params=None,body
             return client.request(method,url,params=params,json=body,headers=headers)
     except httpx.RequestError:
         raise PeerUnavailable() from None
+
+def retry_delay(response,default=5):
+    if response.status_code not in (202,429,503):
+        return default
+    try:return max(default,min(3600,int(response.headers.get("Retry-After","0"))))
+    except (ValueError,TypeError):return default

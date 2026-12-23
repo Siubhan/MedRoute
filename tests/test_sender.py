@@ -104,3 +104,39 @@ def test_service_tampering_and_csrf(two_mis):
     r=a.post(f"/local/referrals/{ref}/book",headers=csrf,json={**sel,"serviceId":str(uuid4())})
     assert r.status_code==409
     assert a.get(f"/local/referrals/{ref}").json()["status"]=="DRAFT"
+
+def test_processing_worker_and_auth_failure_during_reconciliation(two_mis,demo_credentials):
+    from medroute.booking import claim_command,BookingInput
+    from medroute.auth import authorize_integration
+    from medroute.worker import resume_inbound
+    from medroute.models import IntegrationCredential,CommandInbox
+    a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    ref=create(a,csrf);slot=new_slot(sb);sel=selection(a,ref,slot)
+    mode["fail"]="before"
+    assert a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel).json()["pending"]
+    with sa() as db:
+        cmd=db.scalar(select(OutboundCommand).where(OutboundCommand.referral_id==UUID(ref)))
+        key=cmd.command_key;payload=cmd.request_payload
+    with sb.begin() as db:
+        ctx=authorize_integration(db,"Bearer "+tokens["A"],"MO-B")
+        claim_command(db,ctx,key,"BOOK",BookingInput.model_validate(payload).model_dump(mode="json"),
+                     "PRACTITIONER-A-01",uuid4())
+        db.get(IntegrationCredential,seed_id("B","credential-A-B")).active=False
+    try:
+        # 401 не означает отрицательный результат ранее принятой команды.
+        assert a.post(f"/local/referrals/{ref}/reconcile",headers=csrf).json()["status"]=="BOOKING_PENDING"
+        resume_inbound(b.app,seed_id("B","org-A"),key)
+        with sb() as db:assert db.get(CommandInbox,(seed_id("B","org-A"),key)).status=="SUCCEEDED"
+    finally:
+        with sb.begin() as db:db.get(IntegrationCredential,seed_id("B","credential-A-B")).active=True
+    assert a.post(f"/local/referrals/{ref}/reconcile",headers=csrf).json()["status"]=="SCHEDULED"
+
+def test_direction_required_fields_and_reverse_access(two_mis,demo_credentials):
+    a,b,sa,sb,csrf,mode,calls,password=two_mis;tokens,_=demo_credentials
+    assert a.post("/local/referrals",headers=csrf,json={"patientId":str(seed_id("A","patient-A")),
+             "serviceId":str(seed_id("A","service-A"))}).status_code==400
+    now=utcnow()
+    reverse=a.get("/v1/organizations/MO-A/slots",headers={"Authorization":"Bearer "+tokens["B"],
+            "X-Actor-Ref":"PRACTITIONER-B-01"},params={"serviceCode":"CONSULT-01",
+             "from":now.isoformat(),"to":(now+timedelta(days=7)).isoformat()})
+    assert reverse.status_code==403

@@ -10,7 +10,8 @@ from sqlalchemy import select
 from .audit import record as audit_record
 from .auth import Actor, require_owner, utcnow
 from .booking import canonical_hash
-from .peer import call_peer, PeerUnavailable
+from .peer import call_peer, PeerUnavailable, retry_delay
+from .wire import WireDateTime
 from .models import (Organization,Patient,Practitioner,Service,ServiceMapping,Referral,
                     RemoteAppointment,RemoteConclusion,OutboundCommand)
 
@@ -22,8 +23,8 @@ class Snapshot(BaseModel):
     referringOrgCode:str=Field(min_length=1,max_length=100)
     slotId:UUID
     serviceId:UUID
-    startsAt:AwareDatetime
-    endsAt:AwareDatetime
+    startsAt:WireDateTime
+    endsAt:WireDateTime
     status:Literal["BOOKED","COMPLETED","CANCELLED","NO_SHOW"]
     revision:int=Field(ge=1)
     latestConclusionVersion:int=Field(ge=0)
@@ -32,6 +33,8 @@ class Snapshot(BaseModel):
     def consistent(self):
         if self.startsAt>=self.endsAt:
             raise ValueError("Invalid appointment period")
+        if self.status!="CANCELLED" and "cancelReason" in self.model_fields_set:
+            raise ValueError("Unexpected cancellation reason")
         if (self.status=="CANCELLED") != (self.cancelReason is not None):
             raise ValueError("Inconsistent cancellation")
         if self.status!="COMPLETED" and self.latestConclusionVersion!=0:
@@ -322,6 +325,7 @@ def send_or_reconcile(app,key,*,first=False):
             path+=f"/{projection.external_appointment_id}/cancel"
         elif kind!="BOOK":raise ValueError("Unsupported command type")
     result=None
+    delay=5
     try:
         if first:
             reply=call_peer(app,"POST",source,target,path,body=payload,key=key,actor_ref=actor)
@@ -334,6 +338,7 @@ def send_or_reconcile(app,key,*,first=False):
                 result=parse_result(reply,key,kind)
             else:
                 result=parse_result(reply,key,kind,is_query=True)
+        delay=retry_delay(reply,5)
         if result is not None and result.get("state")!="PROCESSING":
             with app.state.sessions.begin() as db:
                 (apply_book_outcome if kind=="BOOK" else apply_cancel_outcome)(db,key,result)
@@ -343,5 +348,5 @@ def send_or_reconcile(app,key,*,first=False):
     with app.state.sessions.begin() as db:
         cmd=db.scalar(select(OutboundCommand).where(OutboundCommand.command_key==key).with_for_update().execution_options(populate_existing=True))
         if cmd and cmd.status=="PENDING":
-            cmd.next_attempt_at=utcnow()+timedelta(seconds=5)
+            cmd.next_attempt_at=utcnow()+timedelta(seconds=delay)
             cmd.updated_at=utcnow()
