@@ -10,6 +10,7 @@ from .booking import (BookingInput, appointment_snapshot, claim_command, command
                       execute_command, list_slots, scoped_appointment)
 from .models import CommandInbox, OutboxEvent
 from .lifecycle import CancellationInput, conclusion_document
+from .events import UpdateEvent, ingest_event, process_event
 from sqlalchemy import select
 
 router=APIRouter(prefix="/v1/organizations/{orgCode}")
@@ -111,3 +112,12 @@ def events_history(orgCode:str,appointmentId:UUID,request:Request,
         result={"items":[row.payload for row in rows[:limit]],"currentRevision":appt.revision}
         if len(rows)>limit:result["nextAfterRevision"]=rows[limit-1].appointment_revision
         return response_json(result)
+
+@router.post("/events")
+def receive_event(orgCode:str,request:Request,event:UpdateEvent):
+    with request.app.state.sessions.begin() as db:
+        ctx=context(db,request,orgCode)
+        state=ingest_event(db,ctx,event)
+    if state=="PENDING":
+        state=process_event(request.app,ctx.source_org_id,event.eventId)
+    return response_json({"eventId":str(event.eventId),"state":state},202 if state=="PENDING" else 200)

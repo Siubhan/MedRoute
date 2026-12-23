@@ -21,7 +21,7 @@ class OutcomeInput(BaseModel):
 
 class ConclusionInput(BaseModel):
     model_config=ConfigDict(extra="forbid")
-    text:str=Field(min_length=1,max_length=20000)
+    text:str=Field(min_length=1,max_length=40000)
     changeReason:str|None=Field(default=None,min_length=1,max_length=1000)
 
 def locked_appointment(db,appt):
@@ -93,6 +93,8 @@ def write_conclusion(db,actor,appointment_id,data):
         raise HTTPException(400,"Введите заключение")
     version=db.scalar(select(func.coalesce(func.max(ConclusionVersion.version),0))
                      .where(ConclusionVersion.appointment_id==appt.id))+1
+    if version>=2 and not (data.changeReason and data.changeReason.strip()):
+        raise HTTPException(400,"Укажите причину исправления заключения")
     db.add(ConclusionVersion(appointment_id=appt.id,version=version,author_id=actor.practitioner_id,
                              document_text=data.text,change_reason=data.changeReason))
     appt.revision+=1; db.flush()

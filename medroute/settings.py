@@ -7,6 +7,7 @@ class Settings:
     mis: str
     database_url: str
     peer_url: str | None = None
+    enable_worker: bool = False
 
     def __post_init__(self):
         if self.mis not in {"A", "B"}:
@@ -23,4 +24,5 @@ class Settings:
             mis=os.environ["MEDROUTE_MIS"],
             database_url=os.environ["MEDROUTE_DATABASE_URL"],
             peer_url=os.environ.get("MEDROUTE_PEER_URL"),
+            enable_worker=os.environ.get("MEDROUTE_ENABLE_WORKER","true").lower() in {"true","1","yes"},
         )

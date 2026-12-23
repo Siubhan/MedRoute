@@ -158,7 +158,8 @@ def prepare_booking(db,actor,ref_id,selection):
     key=uuid4()
     cmd=OutboundCommand(command_key=key,referral_id=ref.id,target_org_id=target.id,
                         command_type="BOOK",intent="BOOK",request_payload=payload,
-                        payload_hash=canonical_hash("BOOK",target.external_code,payload),status="PENDING")
+                        payload_hash=canonical_hash("BOOK",target.external_code,payload),status="PENDING",
+                        next_attempt_at=utcnow()+timedelta(seconds=5))
     db.add(cmd);ref.status="BOOKING_PENDING";ref.revision+=1;ref.updated_at=utcnow()
     audit_record(db,scope_org_id=actor.org_id,actor_org_id=actor.org_id,actor_ref=actor.login,
                  action="BOOK_REQUEST",object_type="COMMAND",object_id=key)
@@ -192,7 +193,7 @@ def prepare_cancel(db,actor,ref_id,data):
     db.add(OutboundCommand(command_key=key,referral_id=ref.id,target_org_id=target.id,
              appointment_projection_id=projection.id,command_type="CANCEL",intent=data.intent,
              request_payload=body,payload_hash=canonical_hash("CANCEL",target.external_code,body,projection.external_appointment_id),
-             status="PENDING"))
+             status="PENDING",next_attempt_at=utcnow()+timedelta(seconds=5)))
     audit_record(db,scope_org_id=actor.org_id,actor_org_id=actor.org_id,actor_ref=actor.login,
                  action="CANCEL_REQUEST",object_type="COMMAND",object_id=key)
     db.flush()

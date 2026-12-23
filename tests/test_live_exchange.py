@@ -47,11 +47,12 @@ def test_live_http_two_mis(demo_databases,demo_credentials):
     pa,pb=free_port(),free_port()
     while pb==pa:pb=free_port()
     assert demo_databases["A"][0].database_url!=demo_databases["B"][0].database_url
-    slot=new_slot(demo_databases["B"][2])
     with ExitStack() as stack:
         b=stack.enter_context(server("B",demo_databases["B"][0].database_url,pb,pa,tokens))
         a=stack.enter_context(server("A",demo_databases["A"][0].database_url,pa,pb,tokens))
         assert a.get("/healthz").json()["mis"]=="A" and b.get("/healthz").json()["mis"]=="B"
+        starts=utcnow()+timedelta(seconds=6)
+        slot=new_slot(demo_databases["B"][2],starts_at=starts,ends_at=starts+timedelta(minutes=30))
         assert a.post("/local/login",json={"login":"a-doctor","password":password}).status_code==200
         csrf={"X-CSRF-Token":a.cookies["medroute_csrf_a"]}
         ref=a.post("/local/referrals",headers=csrf,json={"patientId":str(seed_id("A","patient-A")),
@@ -65,3 +66,20 @@ def test_live_http_two_mis(demo_databases,demo_credentials):
         assert res.status_code==200 and res.json()["status"]=="SCHEDULED",res.text
         id=res.json()["appointments"][0]["appointmentId"]
         assert b.get(f"/v1/organizations/MO-B/appointments/{id}",headers={"Authorization":"Bearer "+tokens["A"]}).json()["status"]=="BOOKED"
+        assert b.post("/local/login",json={"login":"b-receiver","password":password}).status_code==200
+        bh={"X-CSRF-Token":b.cookies["medroute_csrf_b"]}
+        time.sleep(max(0,(starts-utcnow()).total_seconds())+.2)
+        assert b.post(f"/local/appointments/{id}/outcome",json={"status":"COMPLETED"},headers=bh).status_code==200
+        assert b.post(f"/local/appointments/{id}/conclusions",json={"text":"Синтетическое заключение 1"},headers=bh).status_code==201
+        rejected=b.post(f"/local/appointments/{id}/conclusions",json={"text":"Не указана причина"},headers=bh)
+        assert rejected.status_code==400
+        assert b.post(f"/local/appointments/{id}/conclusions",json={"text":"Синтетическое заключение 2","changeReason":"Уточнение"},headers=bh).status_code==201
+        for _ in range(100):
+            view=a.get(f"/local/referrals/{ref}").json()
+            if view["status"]=="CLOSED" and view["appointments"][0]["latestConclusionVersion"]==2:
+                break
+            time.sleep(.25)
+        else:raise AssertionError(f"Фоновая доставка не завершена: {view['status']}")
+        versions=a.get(f"/local/referrals/{ref}/conclusions").json()["items"]
+        assert [x["version"] for x in versions]==[1,2]
+

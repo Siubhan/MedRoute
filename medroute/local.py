@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter,Depends,HTTPException,Query,Request
 from sqlalchemy import select
 from .auth import Actor,roles
-from .models import Patient,Service,Organization,ServiceMapping,Referral,Appointment,ScheduleSlot
+from .models import Patient,Service,Organization,ServiceMapping,Referral,Appointment,ScheduleSlot,RemoteAppointment,RemoteConclusion
 from .sender import (ReferralInput,SelectSlotInput,create_referral,get_referral,referral_view,
                      lookup_slots,prepare_booking,pending_command,send_or_reconcile,CancelReferralInput,prepare_cancel)
 
@@ -99,3 +99,15 @@ def create_conclusion(appointment_id:UUID,data:ConclusionInput,request:Request,a
     with request.app.state.sessions.begin() as db:
         appt,slot=write_conclusion(db,actor,appointment_id,data)
         return local_appointment_view(db,appt,slot,actor)
+
+@router.get("/referrals/{ref_id}/conclusions")
+def received_conclusions(ref_id:UUID,request:Request,actor:Actor=Depends(roles("DOCTOR"))):
+    with request.app.state.sessions() as db:
+        ref=get_referral(db,actor,ref_id)
+        rows=db.execute(select(RemoteAppointment,RemoteConclusion)
+                .join(RemoteConclusion,RemoteConclusion.remote_appointment_id==RemoteAppointment.id)
+                .where(RemoteAppointment.referral_id==ref.id)
+                .order_by(RemoteAppointment.starts_at,RemoteConclusion.version)).all()
+        return {"items":[{"appointmentId":str(a.external_appointment_id),"version":c.version,
+            "authorRef":c.author_ref,"createdAt":c.created_at.isoformat(),"text":c.document_text,
+            **({"changeReason":c.change_reason} if c.change_reason else {})} for a,c in rows]}

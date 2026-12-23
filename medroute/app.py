@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, Request
@@ -20,8 +21,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app):
-        yield
-        engine.dispose()
+        worker=None
+        if settings.enable_worker:
+            from .worker import start_worker
+            worker=start_worker(app)
+        try:
+            yield
+        finally:
+            if worker:
+                stop,thread=worker
+                stop.set()
+                await asyncio.to_thread(thread.join,10)
+            engine.dispose()
 
     app = FastAPI(title=f"MedRoute · МИС {settings.mis}", docs_url=None,
                   redoc_url=None, openapi_url=None, lifespan=lifespan)

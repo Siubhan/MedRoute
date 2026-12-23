@@ -65,7 +65,7 @@ def test_completed_and_versioned_conclusion_history(two_mis,demo_credentials,mon
     r=b.post(f"/local/appointments/{aid}/outcome",json={"status":"COMPLETED"},headers=hdr)
     assert r.status_code==200 and r.json()["status"]=="COMPLETED",r.text
     for value in ("Версия один","Версия два"):
-        r=b.post(f"/local/appointments/{aid}/conclusions",json={"text":value},headers=hdr)
+        r=b.post(f"/local/appointments/{aid}/conclusions",json={"text":value,"changeReason":"Уточнение"},headers=hdr)
         assert r.status_code==201,r.text
     path=f"/v1/organizations/MO-B/appointments/{aid}"
     h=headers(tokens)

@@ -349,6 +349,8 @@ class RemoteConclusion(Base):
     remote_appointment_id = ref("remote_appointment", primary_key=True)
     version = Column(Integer, primary_key=True)
     document_text = Column(Text, nullable=False)
+    author_ref = Column(String(128), nullable=False)
+    created_at = dt()
     change_reason = Column(String(1000), nullable=True)
     received_at = dt(default=True)
     __table_args__ = (CheckConstraint("version >= 1", name="positive_version"),)
@@ -366,10 +368,12 @@ class EventInbox(Base):
     payload_hash = Column(String(64), nullable=False)
     status = Column(String(12), nullable=False)
     received_at = dt(default=True)
+    next_attempt_at = dt(default=True)
     __table_args__ = (
         enum("status", "PENDING", "APPLIED", "IGNORED"),
         CheckConstraint("appointment_revision >= 1", name="positive_revision"),
         Index("ix_event_inbox_revision", "referral_id", "source_org_id", "external_appointment_id", "appointment_revision"),
+        Index("ix_event_inbox_retry", "status", "next_attempt_at"),
     )
 
 
