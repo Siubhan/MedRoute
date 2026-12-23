@@ -1,12 +1,15 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const state = {mis:"", user:null, selected:null, pending:false, catalog:null, lastRefresh:false, refRequest:0, apptRequest:0};
+const state = {mis:"", user:null, selected:null, pending:false, catalog:null, lastRefresh:false, refRequest:0, apptRequest:0, doctorRequest:0};
 const statuses = {
   DRAFT:"Черновик", AWAITING_BOOKING:"Ожидает записи", BOOKING_PENDING:"Сверка с партнёром",
   SCHEDULED:"Записан", BOOKED:"Записан", CONSULTED:"Приём состоялся", CLOSED:"Закрыто",
   COMPLETED:"Приём состоялся", CANCELLED:"Отменено", NO_SHOW:"Неявка",
   ACTIVE:"Действует", REVOKED:"Отозвано", OPEN:"Открыт"
 };
+const referralStatuses={DRAFT:"Требуется запись",AWAITING_BOOKING:"Требуется запись",
+  BOOKING_PENDING:"Сверка с партнёром",SCHEDULED:"Запись подтверждена",CONSULTED:"Ожидает заключения",
+  CLOSED:"Выполнено",CANCELLED:"Отменено"};
 const errors = {
   AGREEMENT_NOT_ACTIVE:"Соглашение больше не действует", SERVICE_NOT_ALLOWED:"Услуга недоступна по соглашению",
   SLOT_NOT_EXPOSED:"Слот закрыт для вашей МО", SLOT_UNAVAILABLE:"Нет свободных мест",
@@ -58,7 +61,7 @@ function field(label,input){if(!input.id)input.id="field-"+(++nextField);return 
 function inp(attrs={}){return h("input",attrs);}
 function select(options,value){const s=h("select",{});for(const [v,t] of options)s.append(h("option",{value:v},t));if(value!==undefined)s.value=value;return s;}
 function form(content,submit,label){const b=btn(label,null,"","submit");return h("form",{class:"stack",onsubmit:guarded(submit)},content,h("div",{class:"actions"},b));}
-function status(s){return h("span",{class:"status "+s},statuses[s]||s);}
+function status(s,labels=statuses){return h("span",{class:"status "+s},labels[s]||s);}
 function card(...children){return h("section",{class:"card stack"},children);}
 function line(...children){return h("div",{class:"line row"},children);}
 function heading(title,action){return h("div",{class:"heading"},h("h1",{},title),action);}
@@ -76,7 +79,7 @@ async function api(path,method="GET",body=null){
 }
 function root(...children){$("root").replaceChildren(...children);}
 function login(){
-  state.user=null;state.selected=null;state.pending=false;$("account").replaceChildren();
+  ++state.doctorRequest;++state.refRequest;state.user=null;state.selected=null;state.pending=false;$("account").replaceChildren();
   const user=inp({autocomplete:"username",required:true,id:"login"}),pass=inp({type:"password",autocomplete:"current-password",required:true,id:"password"});
   const hint=state.mis==="A"?"Например, a-doctor":"Например, b-receiver или b-scheduler";
   root(h("section",{class:"card login stack"},h("h1",{},"Вход в МИС "+state.mis),
@@ -89,32 +92,74 @@ async function home(){
   $("account").replaceChildren(h("div",{},h("strong",{},state.user.orgCode)," · "+roleNames[state.user.role]),
      btn("Выйти",async()=>{await api("/local/logout","POST",{});login();},"ghost"));
   state.selected=null;state.pending=false;
-  if(state.user.role==="DOCTOR")await doctor();
+  if(state.user.role==="DOCTOR"){state.refScope="active";state.refOffset=0;await doctor();}
   else if(state.user.role==="RECEIVER")await receiving();
   else if(state.user.role==="SCHEDULER")await schedule();
   else if(state.user.role==="ADMIN")await admin();
   else if(state.user.role==="AUDITOR")await auditor();
 }
-async function doctor(selected){
-  state.catalog=await api("/local/catalog");
-  const refs=(await api("/local/referrals")).items;
+function doctorTabs(active){
+  return h("nav",{class:"actions","aria-label":"Рабочее место врача"},
+    btn("Направления",()=>{state.selected=null;return doctor(null,"active",0);},active==="ref"?"":"secondary"),
+    btn("Записи",()=>doctorAppointments("all",0),active==="appt"?"":"secondary"));
+}
+function scopeButtons(options,active,change){
+  return h("div",{class:"actions filter-row"},options.map(([value,label])=>{
+    const button=btn(label,()=>change(value),value===active?"":"secondary");
+    button.setAttribute("aria-pressed",String(value===active));return button;
+  }));
+}
+function pager(offset,next,change){
+  return h("div",{class:"actions"},offset>0?btn("Назад",()=>change(Math.max(0,offset-50)),"secondary"):null,
+    next!==null?btn("Далее",()=>change(next),"secondary"):null);
+}
+async function doctor(selected,scope=state.refScope||"active",offset=state.refOffset||0){
+  const ticket=++state.doctorRequest;++state.refRequest;
+  const [catalog,{items:refs,nextOffset}]=await Promise.all([
+    api("/local/catalog"),api("/local/referrals?"+new URLSearchParams({scope,limit:50,offset}))]);
+  if(ticket!==state.doctorRequest)return;
+  state.refScope=scope;state.refOffset=offset;state.catalog=catalog;
   const patient=select(state.catalog.patients.map(p=>[p.id,p.name]));
   const service=select(state.catalog.services.map(s=>[s.id,s.name]));
   const reason=h("textarea",{required:true,maxlength:4000,placeholder:"Цель направления"});
-  const createForm=h("details",{open:refs.length===0},h("summary",{},"Новое направление"),
+  const createForm=h("details",{open:refs.length===0&&scope==="active"},h("summary",{},"Новое направление"),
        form([field("Пациент",patient),field("Услуга",service),field("Обоснование",reason)],async()=>{
           const r=await api("/local/referrals","POST",{patientId:patient.value,serviceId:service.value,reason:reason.value});
-          await doctor(r.id);
+          await doctor(r.id,"active",0);
        },"Создать направление"));
   const list=h("div",{class:"list",id:"ref-list"});
   for(const ref of refs){
     list.append(h("button",{class:"list-btn"+((selected||state.selected)===ref.id?" selected":""),type:"button",
-      "data-ref-id":ref.id,onclick:guarded(()=>showReferral(ref.id))},h("strong",{},ref.patient),h("div",{class:"row"},h("span",{class:"subtle"},ref.service),status(ref.status))));
+      "data-ref-id":ref.id,onclick:guarded(()=>showReferral(ref.id))},h("strong",{},ref.patient),
+      h("div",{class:"row"},h("span",{class:"subtle"},ref.service),status(ref.status,referralStatuses))));
   }
-  if(!refs.length)list.append(h("p",{class:"subtle"},"Направлений пока нет"));
-  root(heading("Направления",btn("Обновить",()=>doctor(state.selected),"secondary")),h("div",{class:"split"},
-       card(h("h2",{},"Мои направления"),createForm,list),h("div",{id:"ref-detail",class:"card stack"},h("p",{class:"subtle"},"Выберите направление или создайте новое."))));
+  if(!refs.length)list.append(h("p",{class:"subtle"},"Нет направлений в этом списке."));
+  const choose=(value,page=0)=>{state.selected=null;return doctor(null,value,page);};
+  root(heading("Направления",btn("Обновить",()=>doctor(state.selected),"secondary")),doctorTabs("ref"),
+       h("div",{class:"split workspace-tabs"},
+       card(h("h2",{},"Мои направления"),createForm,scopeButtons([["active","Активные"],["to_book","Требуется запись"],["history","История"]],scope,choose),
+         list,pager(offset,nextOffset,page=>choose(scope,page))),
+       h("div",{id:"ref-detail",class:"card stack"},h("p",{class:"subtle"},"Выберите направление или создайте новое."))));
   if(selected||state.selected||refs[0])await showReferral(selected||state.selected||refs[0].id);
+}
+async function doctorAppointments(scope="all",offset=0){
+  const ticket=++state.doctorRequest;++state.refRequest;
+  const {items,nextOffset}=await api("/local/outgoing-appointments?"+new URLSearchParams({scope,limit:50,offset}));
+  if(ticket!==state.doctorRequest)return;
+  state.selected=null;state.pending=false;
+  const list=h("div",{class:"list",id:"outgoing-appointments"});
+  for(const a of items){
+    list.append(h("div",{class:"line appointment-row","data-outgoing-appt-id":a.appointmentId},
+      h("div",{class:"stack compact"},h("strong",{},a.patient),h("span",{},a.service),
+        h("span",{class:"subtle"},a.provider+" · "+dateLabel(a.startsAt)+" – "+dateLabel(a.endsAt))),
+      h("div",{class:"stack compact"},h("div",{},status(a.status)),h("div",{class:"subtle"},"Направление: "+(referralStatuses[a.referralStatus]||a.referralStatus))),
+      btn("Открыть направление",()=>doctor(a.referralId,["CLOSED","CANCELLED"].includes(a.referralStatus)?"history":"active",0),"secondary")));
+  }
+  if(!items.length)list.append(h("p",{class:"subtle"},"В этом списке нет записей."));
+  root(heading("Записи",btn("Обновить",()=>doctorAppointments(scope,offset),"secondary")),doctorTabs("appt"),
+    h("section",{class:"card stack workspace-tabs"},h("h2",{},"Записи по направлениям"),
+      scopeButtons([["all","Все"],["active","Активные"],["history","История"]],scope,s=>doctorAppointments(s,0)),
+      list,pager(offset,nextOffset,p=>doctorAppointments(scope,p))));
 }
 async function showReferral(id){
   const ticket=++state.refRequest;
@@ -124,13 +169,14 @@ async function showReferral(id){
   // Не пересоздаём список при открытии; обновляем только выделение.
   const list=$("ref-list");if(list){for(const [i,el] of [...list.querySelectorAll("button")].entries())el.classList.toggle("selected",el.dataset.refId===id);}
   const out=$("ref-detail");if(!out)return;
-  out.replaceChildren(h("div",{class:"row"},h("h2",{},ref.patient),status(ref.status)),
-     h("div",{class:"subtle"},ref.service),h("p",{class:"textbody"},ref.reason));
+  out.replaceChildren(h("div",{class:"row"},h("h2",{},"Направление"),status(ref.status,referralStatuses)),
+     h("h3",{},ref.patient),h("div",{class:"subtle"},ref.service),h("p",{class:"textbody"},ref.reason));
   if(ref.lastError)out.append(h("p",{class:"subtle"},"Последний отказ: "+(errors[ref.lastError]||"Запись не подтверждена")));
   if(ref.appointments.length){
-    out.append(h("h3",{},"Записи"));
+    out.append(h("h3",{},"Записи по направлению"));
     for(const a of ref.appointments)out.append(line(h("div",{},h("strong",{},dateLabel(a.startsAt)),h("div",{class:"subtle"},a.providerOrgCode+" · до "+dateLabel(a.endsAt))),status(a.status)));
   }
+  else out.append(h("p",{class:"subtle"},"По этому направлению ещё нет записей."));
   if(ref.pending)out.append(h("p",{class:"subtle"},"Команда сохранена. Ожидается подтверждение от МИС партнёра."),btn("Сверить состояние",async()=>{await api("/local/referrals/"+id+"/reconcile","POST",{});await doctor(id);},"secondary"));
   else if(["DRAFT","AWAITING_BOOKING"].includes(ref.status)){
     const partner=select(state.catalog.partners.map(p=>[p.code,p.name]));
@@ -157,12 +203,18 @@ async function showReferral(id){
       },"Найти свободные слоты"),slots);
   }
   if(!ref.pending&&["DRAFT","AWAITING_BOOKING","SCHEDULED"].includes(ref.status)){
-    const reason=inp({required:true,maxlength:1000,placeholder:"Причина"});
-    const intents=ref.status==="SCHEDULED"?[["CANCEL_BOOKING","Отменить только запись"],["CANCEL_REFERRAL","Отменить направление"]]:[["CANCEL_REFERRAL","Отменить направление"]];
-    const intent=select(intents);
-    out.append(h("details",{},h("summary",{},"Отмена"),form([field("Действие",intent),field("Причина",reason)],async()=>{
-        await api("/local/referrals/"+id+"/cancel","POST",{intent:intent.value,reason:reason.value});await doctor(id);
-      },"Подтвердить отмену")));
+    function cancellation(intent,title,description){
+      const reason=inp({required:true,maxlength:1000,placeholder:"Причина"});
+      return h("details",{},h("summary",{},title),h("p",{class:"subtle"},description),
+        form([field("Причина",reason)],async()=>{
+          await api("/local/referrals/"+id+"/cancel","POST",{intent,reason:reason.value});
+          await doctor(id);
+        },title));
+    }
+    if(ref.status==="SCHEDULED")out.append(cancellation("CANCEL_BOOKING","Отменить запись",
+      "Слот освободится. Направление останется активным, пациента можно записать повторно."));
+    out.append(cancellation("CANCEL_REFERRAL","Отменить направление",
+      ref.status==="SCHEDULED"?"Активная запись также будет отменена. Для повторного обращения потребуется новое направление.":"Направление будет закрыто без записи. Для повторного обращения потребуется новое направление."));
   }
   const docs=(await api("/local/referrals/"+id+"/conclusions")).items;
   if(ticket!==state.refRequest)return;

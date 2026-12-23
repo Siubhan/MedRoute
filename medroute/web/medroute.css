@@ -81,3 +81,12 @@ footer { text-align: center; color: var(--muted); font-size: 11px; padding: 13px
 }
 [hidden] { display: none !important; }
 @media (min-width: 701px) { .schedule-split { grid-template-columns: minmax(0,1.5fr) minmax(230px,.75fr); } }
+
+.workspace-tabs { margin-top: 12px; }
+.compact { gap: 3px; }
+.appointment-row { display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr) auto; align-items: center; gap: 12px; }
+.appointment-row > div { min-width: 0; overflow-wrap: anywhere; }
+.filter-row { gap: 5px; }
+.filter-row .button { padding: 5px 8px; min-height: 32px; }
+.status.DRAFT { background: #fbf1db; color: var(--warn); }
+@media (max-width: 700px) { .appointment-row { grid-template-columns: 1fr; gap: 6px; } .appointment-row .button { justify-self: start; } }

@@ -140,3 +140,40 @@ def test_direction_required_fields_and_reverse_access(two_mis,demo_credentials):
             "X-Actor-Ref":"PRACTITIONER-B-01"},params={"serviceCode":"CONSULT-01",
              "from":now.isoformat(),"to":(now+timedelta(days=7)).isoformat()})
     assert reverse.status_code==403
+
+
+def test_outgoing_worklists_keep_referral_and_appointment_separate(two_mis):
+    a,b,sa,sb,csrf,mode,calls,password=two_mis
+    ref=create(a,csrf)
+    def referrals(scope):
+        return {r["id"] for r in a.get("/local/referrals",params={"scope":scope}).json()["items"]}
+    def appointments(scope):
+        return {item["appointmentId"]:item for item in
+                a.get("/local/outgoing-appointments",params={"scope":scope,"limit":100}).json()["items"]}
+    assert ref in referrals("active") and ref in referrals("to_book")
+    assert not any(item["referralId"]==ref for item in appointments("all").values())
+    sel=selection(a,ref,new_slot(sb))
+    booked=a.post(f"/local/referrals/{ref}/book",headers=csrf,json=sel)
+    assert booked.status_code==200,booked.text
+    aid=booked.json()["appointments"][0]["appointmentId"]
+    assert ref in referrals("active") and ref not in referrals("to_book")
+    assert appointments("active")[aid]["referralId"]==ref
+    page=a.get("/local/outgoing-appointments",params={"limit":1}).json()
+    assert len(page["items"])==1
+    if page["nextOffset"] is not None:
+        second=a.get("/local/outgoing-appointments",params={"limit":1,"offset":page["nextOffset"]}).json()
+        assert second["items"][0]["appointmentId"]!=page["items"][0]["appointmentId"]
+    cancelled=a.post(f"/local/referrals/{ref}/cancel",headers=csrf,
+                     json={"intent":"CANCEL_BOOKING","reason":"Перенос"})
+    assert cancelled.status_code==200,cancelled.text
+    assert ref in referrals("to_book") and aid not in appointments("active")
+    assert appointments("history")[aid]["status"]=="CANCELLED"
+    cancelled_ref=a.post(f"/local/referrals/{ref}/cancel",headers=csrf,
+                         json={"intent":"CANCEL_REFERRAL","reason":"Услуга не требуется"})
+    assert cancelled_ref.status_code==200,cancelled_ref.text
+    assert ref in referrals("history") and ref not in referrals("active")
+    assert appointments("history")[aid]["referralStatus"]=="CANCELLED"
+    assert a.post("/local/login",json={"login":"c-doctor","password":password}).status_code==200
+    assert ref not in referrals("history") and aid not in appointments("all")
+    assert a.post("/local/login",json={"login":"a-admin","password":password}).status_code==200
+    assert a.get("/local/outgoing-appointments").status_code==403
